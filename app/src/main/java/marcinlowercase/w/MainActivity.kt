@@ -40,6 +40,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -67,6 +69,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
@@ -96,6 +99,7 @@ import marcinlowercase.w.model.KeyboardLayoutConfig
 import marcinlowercase.w.model.KeyboardRow
 import marcinlowercase.w.model.KeyboardThemeMode
 import marcinlowercase.w.model.SecondaryBindings
+import marcinlowercase.w.model.ThemeSettings
 import marcinlowercase.w.ui.theme.WTheme
 import java.io.File
 
@@ -107,18 +111,26 @@ class MainActivity : ComponentActivity() {
             WTheme {
                 var currentScreen by remember { mutableStateOf("settings") }
 
-                if (currentScreen == "key_mapping") {
-                    BackHandler { currentScreen = "settings" }
-                    KeyMappingScreen(onNavigateBack = { currentScreen = "settings" })
-                } else {
-                    Scaffold(
-                        modifier = Modifier.fillMaxSize(),
-                        topBar = { SettingsTopBar() }
-                    ) { innerPadding ->
-                        SettingsScreen(
-                            modifier = Modifier.padding(innerPadding),
-                            onNavigateToMapping = { currentScreen = "key_mapping" }
-                        )
+                when (currentScreen) {
+                    "key_mapping" -> {
+                        BackHandler { currentScreen = "settings" }
+                        KeyMappingScreen(onNavigateBack = { currentScreen = "settings" })
+                    }
+                    "theme_settings" -> {
+                        BackHandler { currentScreen = "settings" }
+                        ThemeSettingsScreen(onNavigateBack = { currentScreen = "settings" })
+                    }
+                    else -> {
+                        Scaffold(
+                            modifier = Modifier.fillMaxSize(),
+                            topBar = { SettingsTopBar() }
+                        ) { innerPadding ->
+                            SettingsScreen(
+                                modifier = Modifier.padding(innerPadding),
+                                onNavigateToMapping = { currentScreen = "key_mapping" },
+                                onNavigateToTheme = { currentScreen = "theme_settings" }
+                            )
+                        }
                     }
                 }
             }
@@ -146,7 +158,8 @@ fun SettingsTopBar() {
 @Composable
 fun SettingsScreen(
     modifier: Modifier = Modifier,
-    onNavigateToMapping: () -> Unit
+    onNavigateToMapping: () -> Unit,
+    onNavigateToTheme: () -> Unit
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
@@ -160,8 +173,8 @@ fun SettingsScreen(
     val systemFontStyleState = preferences.systemFontStyle.collectAsState(initial = SystemFontStyle.MONOSPACE)
     val soundEnabledState = preferences.soundEnabled.collectAsState(initial = true)
     val outsyncEnabledState = preferences.outsyncEnabled.collectAsState(initial = true)
-    val roundCornerEnabledState = preferences.roundCornerEnabled.collectAsState(initial = false)
     val themeModeState = preferences.themeMode.collectAsState(initial = KeyboardThemeMode.SYSTEM)
+    val perAppThemesState = preferences.perAppThemes.collectAsState(initial = emptyMap())
     val settingsShortcutState = preferences.settingsShortcut.collectAsState(initial = "Ctrl+Alt+Shift+,")
     val languageShortcutState = preferences.languageSwitchShortcut.collectAsState(initial = "Ctrl+Shift+q")
     val onboardingCompletedState = preferences.onboardingCompleted.collectAsState(initial = null)
@@ -364,54 +377,33 @@ fun SettingsScreen(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(16.dp)
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(end = 12.dp)
-                ) {
-                    Text(
-                        text = "round corners",
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text(
-                        text = if (browserInstalled) {
-                            "match the top curve to your device screen's hardware corner radius."
-                        } else {
-                            "download \"the browser of oo1 studio\" to enable round corners."
-                        },
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Switch(
-                    checked = browserInstalled && roundCornerEnabledState.value,
-                    enabled = browserInstalled,
-                    onCheckedChange = { isChecked ->
-                        coroutineScope.launch {
-                            preferences.setRoundCornerEnabled(isChecked)
-                        }
-                    }
+                Text(
+                    text = "theme settings",
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.SemiBold
                 )
+                val appOverrideCount = perAppThemesState.value.size
+                val summarySuffix = if (appOverrideCount > 0) " · $appOverrideCount app custom" else ""
+                Text(
+                    text = "global: ${themeModeState.value.label.lowercase()}$summarySuffix. configure theme mode, highlight color, round corners, and per-app themes.",
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Spacer(modifier = Modifier.height(4.dp))
+
+                FilledTonalButton(
+                    onClick = onNavigateToTheme,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("configure theme settings")
+                }
             }
         }
-
-        ThemePickerCard(
-            currentMode = themeModeState.value,
-            accentColor = Color(highlightColorState.value),
-            onModeSelected = { mode ->
-                coroutineScope.launch {
-                    preferences.setThemeMode(mode)
-                }
-            }
-        )
 
         ElevatedCard(
             modifier = Modifier.fillMaxWidth(),
@@ -480,15 +472,6 @@ fun SettingsScreen(
                 )
             }
         }
-
-        ColorPickerCard(
-            currentColorLong = highlightColorState.value,
-            onColorChanged = { colorVal ->
-                coroutineScope.launch {
-                    preferences.setHighlightColorLong(colorVal)
-                }
-            }
-        )
 
         ElevatedCard(
             modifier = Modifier.fillMaxWidth(),
@@ -1990,6 +1973,279 @@ fun SecondaryDirectionEditor(
     }
 }
 
+fun resolveAppLabel(context: Context, packageName: String): String? {
+    return try {
+        val pm = context.packageManager
+        val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.getApplicationInfo(packageName, PackageManager.ApplicationInfoFlags.of(0))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getApplicationInfo(packageName, 0)
+        }
+        pm.getApplicationLabel(info).toString()
+    } catch (_: Exception) {
+        null
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ThemeSettingsScreen(onNavigateBack: () -> Unit) {
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+    val preferences = remember { KeyboardPreferences(context) }
+
+    val globalSettings by preferences.globalThemeSettings.collectAsState(initial = ThemeSettings())
+    val perAppThemes by preferences.perAppThemes.collectAsState(initial = emptyMap())
+    val typedApps by preferences.typedApps.collectAsState(initial = emptyList())
+    var browserInstalled by remember { mutableStateOf(isBrowserInstalled(context)) }
+    var selectedPackage by remember { mutableStateOf<String?>(null) }
+    var dropdownExpanded by remember { mutableStateOf(false) }
+
+    DisposableEffect(context) {
+        val lifecycleOwner = context as? LifecycleOwner
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                browserInstalled = isBrowserInstalled(context)
+            }
+        }
+        lifecycleOwner?.lifecycle?.addObserver(observer)
+        onDispose {
+            lifecycleOwner?.lifecycle?.removeObserver(observer)
+        }
+    }
+
+    val allApps = remember(typedApps, perAppThemes) {
+        (typedApps + perAppThemes.keys).distinct()
+    }
+
+    val currentSettings = if (selectedPackage == null) {
+        globalSettings
+    } else {
+        perAppThemes[selectedPackage] ?: globalSettings
+    }
+    val hasAppOverride = selectedPackage != null && perAppThemes.containsKey(selectedPackage)
+
+    fun saveSettings(updated: ThemeSettings) {
+        val targetPkg = selectedPackage
+        coroutineScope.launch {
+            if (targetPkg == null) {
+                preferences.setGlobalThemeSettings(updated)
+            } else {
+                preferences.setAppTheme(targetPkg, updated)
+            }
+        }
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("theme settings", fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold) },
+                navigationIcon = {
+                    TextButton(onClick = onNavigateBack) {
+                        Text("back")
+                    }
+                }
+            )
+        }
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp)
+        ) {
+            ElevatedCard(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "target application",
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "choose global or a specific app you have typed in.",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        val selectedLabel = if (selectedPackage == null) {
+                            "global (default)"
+                        } else {
+                            val appName = resolveAppLabel(context, selectedPackage!!)
+                            if (appName != null) "$appName (${selectedPackage})" else selectedPackage!!
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                                .border(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.outlineVariant,
+                                    RoundedCornerShape(12.dp)
+                                )
+                                .clickable { dropdownExpanded = true }
+                                .padding(horizontal = 14.dp, vertical = 14.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = selectedLabel,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = if (dropdownExpanded) "▲" else "▼",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
+                        DropdownMenu(
+                            expanded = dropdownExpanded,
+                            onDismissRequest = { dropdownExpanded = false },
+                            modifier = Modifier.fillMaxWidth(0.85f)
+                        ) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = "global (default)",
+                                        fontWeight = if (selectedPackage == null) FontWeight.Bold else FontWeight.Normal
+                                    )
+                                },
+                                onClick = {
+                                    selectedPackage = null
+                                    dropdownExpanded = false
+                                }
+                            )
+                            allApps.forEach { pkg ->
+                                val appName = resolveAppLabel(context, pkg)
+                                val isCustomized = perAppThemes.containsKey(pkg)
+                                val labelText = buildString {
+                                    if (appName != null) {
+                                        append("$appName ($pkg)")
+                                    } else {
+                                        append(pkg)
+                                    }
+                                    if (isCustomized) {
+                                        append(" · custom")
+                                    }
+                                }
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = labelText,
+                                            fontWeight = if (selectedPackage == pkg) FontWeight.Bold else FontWeight.Normal
+                                        )
+                                    },
+                                    onClick = {
+                                        selectedPackage = pkg
+                                        dropdownExpanded = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    if (selectedPackage != null) {
+                        if (hasAppOverride) {
+                            OutlinedButton(
+                                onClick = {
+                                    val pkg = selectedPackage ?: return@OutlinedButton
+                                    coroutineScope.launch {
+                                        preferences.removeAppTheme(pkg)
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("reset to global")
+                            }
+                        } else {
+                            Text(
+                                text = "inheriting global theme. change any option below to customize this app.",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+
+            key(selectedPackage) {
+                ThemePickerCard(
+                    currentMode = currentSettings.themeMode,
+                    accentColor = Color(currentSettings.highlightColorLong),
+                    onModeSelected = { mode ->
+                        saveSettings(currentSettings.copy(themeModeKey = mode.key))
+                    }
+                )
+
+                ColorPickerCard(
+                    currentColorLong = currentSettings.highlightColorLong,
+                    enabled = currentSettings.themeMode != KeyboardThemeMode.MATERIAL,
+                    onColorChanged = { colorVal ->
+                        saveSettings(currentSettings.copy(highlightColorLong = colorVal))
+                    }
+                )
+
+                ElevatedCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 12.dp)
+                        ) {
+                            Text(
+                                text = "round corners",
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = if (browserInstalled) {
+                                    "match the top curve to your device screen's hardware corner radius."
+                                } else {
+                                    "download \"the browser of oo1 studio\" to enable round corners."
+                                },
+                                fontSize = 13.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = browserInstalled && currentSettings.roundCornerEnabled,
+                            enabled = browserInstalled,
+                            onCheckedChange = { isChecked ->
+                                saveSettings(currentSettings.copy(roundCornerEnabled = isChecked))
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 fun ThemePickerCard(
     currentMode: KeyboardThemeMode,
@@ -2056,6 +2312,7 @@ fun ThemePickerCard(
 @Composable
 fun ColorPickerCard(
     currentColorLong: Long,
+    enabled: Boolean = true,
     onColorChanged: (Long) -> Unit
 ) {
     val currentColor = Color(currentColorLong)
@@ -2066,7 +2323,9 @@ fun ColorPickerCard(
     var hexInput by remember(currentColorLong) { mutableStateOf(hexCode) }
 
     ElevatedCard(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .alpha(if (enabled) 1f else 0.45f),
         shape = RoundedCornerShape(16.dp)
     ) {
         Column(
@@ -2079,7 +2338,11 @@ fun ColorPickerCard(
                 fontWeight = FontWeight.SemiBold
             )
             Text(
-                text = "enter any 6-digit hex code to customize the active modifiers and popup highlight.",
+                text = if (enabled) {
+                    "enter any 6-digit hex code to customize the active modifiers and popup highlight."
+                } else {
+                    "material theme uses your system dynamic accent color."
+                },
                 fontSize = 13.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -2114,6 +2377,7 @@ fun ColorPickerCard(
                         }
                     }
                 },
+                enabled = enabled,
                 label = { Text("hex color code") },
                 placeholder = { Text("#RRGGBB") },
                 singleLine = true,

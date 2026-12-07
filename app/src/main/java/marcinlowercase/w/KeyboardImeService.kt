@@ -54,6 +54,7 @@ import marcinlowercase.w.model.KeyDefinition
 import marcinlowercase.w.model.KeyType
 import marcinlowercase.w.model.KeyboardLayoutConfig
 import marcinlowercase.w.model.ShiftState
+import marcinlowercase.w.model.ThemeSettings
 import marcinlowercase.w.ui.KeyboardDimens
 import marcinlowercase.w.model.VietnameseEngine
 import marcinlowercase.w.model.VietnameseMode
@@ -74,9 +75,10 @@ class KeyboardImeService : InputMethodService(), LifecycleOwner, ViewModelStoreO
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var designObserver: ContentObserver? = null
-    private var savedThemeMode = KeyboardThemeMode.SYSTEM
-    private var savedHighlightColor = Color(0xFF001FFF)
+    private var globalThemeSettings = ThemeSettings()
+    private var perAppThemes: Map<String, ThemeSettings> = emptyMap()
     private var currentTargetPackageName: String? = null
+    private var lastRecordedPackageName: String? = null
     private var vietnameseMode = VietnameseMode.OFF
     private lateinit var preferences: KeyboardPreferences
 
@@ -93,9 +95,18 @@ class KeyboardImeService : InputMethodService(), LifecycleOwner, ViewModelStoreO
         currentSelStart = attribute?.initialSelStart ?: 0
         currentSelEnd = attribute?.initialSelEnd ?: 0
         currentTargetPackageName = attribute?.packageName
+        recordCurrentApp(currentTargetPackageName)
         val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
         updateSubtypeMode(imm?.currentInputMethodSubtype)
         updateBrowserDesign()
+    }
+
+    private fun recordCurrentApp(packageName: String?) {
+        if (packageName.isNullOrBlank() || packageName == lastRecordedPackageName) return
+        lastRecordedPackageName = packageName
+        serviceScope.launch {
+            preferences.recordTypedApp(packageName)
+        }
     }
 
     override fun onCurrentInputMethodSubtypeChanged(newSubtype: InputMethodSubtype) {
@@ -210,12 +221,6 @@ class KeyboardImeService : InputMethodService(), LifecycleOwner, ViewModelStoreO
                 viewModel.landscapeKeyHeightDp.value = height
             }
         }
-        serviceScope.launch {
-            preferences.highlightColorLong.collect { colorVal ->
-                savedHighlightColor = Color(colorVal)
-                updateBrowserDesign()
-            }
-        }
         viewModel.audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
         serviceScope.launch {
@@ -230,14 +235,14 @@ class KeyboardImeService : InputMethodService(), LifecycleOwner, ViewModelStoreO
             }
         }
         serviceScope.launch {
-            preferences.roundCornerEnabled.collect { enabled ->
-                viewModel.roundCornerEnabled.value = enabled
+            preferences.globalThemeSettings.collect { settings ->
+                globalThemeSettings = settings
                 updateBrowserDesign()
             }
         }
         serviceScope.launch {
-            preferences.themeMode.collect { mode ->
-                savedThemeMode = mode
+            preferences.perAppThemes.collect { map ->
+                perAppThemes = map
                 updateBrowserDesign()
             }
         }
@@ -281,6 +286,7 @@ class KeyboardImeService : InputMethodService(), LifecycleOwner, ViewModelStoreO
         super.onStartInputView(editorInfo, restarting)
         if (editorInfo?.packageName != null) {
             currentTargetPackageName = editorInfo.packageName
+            recordCurrentApp(currentTargetPackageName)
         }
         updateBrowserDesign()
     }
@@ -290,6 +296,7 @@ class KeyboardImeService : InputMethodService(), LifecycleOwner, ViewModelStoreO
         val isLandscape = orientation == Configuration.ORIENTATION_LANDSCAPE
         val isTargetBrowser = currentTargetPackageName in listOf("studio.oo1.browser", "marcinlowercase.a")
         val isOutsyncActive = viewModel.outsyncEnabled.value && isTargetBrowser && design != null
+        val activeTheme = currentTargetPackageName?.let { perAppThemes[it] } ?: globalThemeSettings
 
         if (isOutsyncActive) {
             val showCorner = if (isLandscape) {
@@ -301,20 +308,22 @@ class KeyboardImeService : InputMethodService(), LifecycleOwner, ViewModelStoreO
             viewModel.topExtraPaddingDp.value = design.padding.coerceAtLeast(0f)
             if (design.isMaterialYou) {
                 viewModel.themeMode.value = KeyboardThemeMode.MATERIAL
-                viewModel.highlightColor.value = savedHighlightColor
+                viewModel.highlightColor.value = Color(activeTheme.highlightColorLong)
             } else {
                 viewModel.themeMode.value = KeyboardThemeMode.BLACK
                 viewModel.highlightColor.value = Color(design.highlightColor)
             }
+            viewModel.roundCornerEnabled.value = showCorner
         } else {
-            if (!isLandscape && viewModel.roundCornerEnabled.value && design != null) {
+            if (!isLandscape && activeTheme.roundCornerEnabled && design != null) {
                 viewModel.topCornerRadiusDp.value = design.hardwareCornerRadius.coerceAtLeast(0f)
             } else {
                 viewModel.topCornerRadiusDp.value = 0f
             }
             viewModel.topExtraPaddingDp.value = 8f
-            viewModel.themeMode.value = savedThemeMode
-            viewModel.highlightColor.value = savedHighlightColor
+            viewModel.themeMode.value = activeTheme.themeMode
+            viewModel.highlightColor.value = Color(activeTheme.highlightColorLong)
+            viewModel.roundCornerEnabled.value = activeTheme.roundCornerEnabled
         }
 
         window?.window?.let { win ->

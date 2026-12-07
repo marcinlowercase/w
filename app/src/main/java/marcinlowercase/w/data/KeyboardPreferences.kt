@@ -6,8 +6,11 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.json.Json
 import marcinlowercase.w.model.KeyboardThemeMode
+import marcinlowercase.w.model.ThemeSettings
 
 enum class SystemFontStyle(val key: String, val label: String) {
     MONOSPACE("monospace", "monospace"),
@@ -30,6 +33,8 @@ class KeyboardPreferences(private val context: Context) {
         val KEY_OUTSYNC_ENABLED = androidx.datastore.preferences.core.booleanPreferencesKey("outsync_enabled")
         val KEY_ROUND_CORNER_ENABLED = androidx.datastore.preferences.core.booleanPreferencesKey("round_corner_enabled")
         val KEY_THEME_MODE = stringPreferencesKey("keyboard_theme_mode")
+        val KEY_PER_APP_THEMES_JSON = stringPreferencesKey("per_app_themes_json")
+        val KEY_TYPED_APPS_JSON = stringPreferencesKey("typed_apps_json")
         val KEY_SETTINGS_SHORTCUT = stringPreferencesKey("settings_shortcut")
         val KEY_LANGUAGE_SWITCH_SHORTCUT = stringPreferencesKey("language_switch_shortcut")
         val KEY_PORTRAIT_KEY_HEIGHT = intPreferencesKey("portrait_key_height_dp")
@@ -148,6 +153,84 @@ class KeyboardPreferences(private val context: Context) {
     suspend fun setThemeMode(mode: KeyboardThemeMode) {
         context.dataStore.edit { preferences ->
             preferences[KEY_THEME_MODE] = mode.key
+        }
+    }
+
+    val globalThemeSettings: Flow<ThemeSettings> = context.dataStore.data.map { preferences ->
+        ThemeSettings(
+            themeModeKey = preferences[KEY_THEME_MODE] ?: KeyboardThemeMode.SYSTEM.key,
+            highlightColorLong = preferences[KEY_HIGHLIGHT_COLOR] ?: 0xFF001FFFL,
+            roundCornerEnabled = preferences[KEY_ROUND_CORNER_ENABLED] ?: false
+        )
+    }
+
+    suspend fun setGlobalThemeSettings(settings: ThemeSettings) {
+        context.dataStore.edit { preferences ->
+            preferences[KEY_THEME_MODE] = settings.themeModeKey
+            preferences[KEY_HIGHLIGHT_COLOR] = settings.highlightColorLong
+            preferences[KEY_ROUND_CORNER_ENABLED] = settings.roundCornerEnabled
+        }
+    }
+
+    private val themeJson = Json { ignoreUnknownKeys = true }
+
+    val perAppThemes: Flow<Map<String, ThemeSettings>> = context.dataStore.data.map { preferences ->
+        val raw = preferences[KEY_PER_APP_THEMES_JSON]
+        if (raw.isNullOrEmpty()) {
+            emptyMap()
+        } else {
+            runCatching {
+                themeJson.decodeFromString<Map<String, ThemeSettings>>(raw)
+            }.getOrDefault(emptyMap())
+        }
+    }
+
+    suspend fun setAppTheme(packageName: String, settings: ThemeSettings) {
+        context.dataStore.edit { preferences ->
+            val current = preferences[KEY_PER_APP_THEMES_JSON]?.let { raw ->
+                runCatching { themeJson.decodeFromString<Map<String, ThemeSettings>>(raw) }.getOrNull()
+            } ?: emptyMap()
+            val updated = current.toMutableMap()
+            updated[packageName] = settings
+            preferences[KEY_PER_APP_THEMES_JSON] = themeJson.encodeToString(updated)
+        }
+    }
+
+    suspend fun removeAppTheme(packageName: String) {
+        context.dataStore.edit { preferences ->
+            val current = preferences[KEY_PER_APP_THEMES_JSON]?.let { raw ->
+                runCatching { themeJson.decodeFromString<Map<String, ThemeSettings>>(raw) }.getOrNull()
+            } ?: emptyMap()
+            if (current.containsKey(packageName)) {
+                val updated = current.toMutableMap()
+                updated.remove(packageName)
+                preferences[KEY_PER_APP_THEMES_JSON] = themeJson.encodeToString(updated)
+            }
+        }
+    }
+
+    val typedApps: Flow<List<String>> = context.dataStore.data.map { preferences ->
+        val raw = preferences[KEY_TYPED_APPS_JSON]
+        if (raw.isNullOrEmpty()) {
+            emptyList()
+        } else {
+            runCatching {
+                themeJson.decodeFromString<List<String>>(raw)
+            }.getOrDefault(emptyList())
+        }
+    }
+
+    suspend fun recordTypedApp(packageName: String) {
+        if (packageName.isBlank()) return
+        val current = typedApps.first()
+        if (current.firstOrNull() == packageName) return
+        context.dataStore.edit { preferences ->
+            val existing = preferences[KEY_TYPED_APPS_JSON]?.let { raw ->
+                runCatching { themeJson.decodeFromString<List<String>>(raw) }.getOrNull()
+            } ?: emptyList()
+            if (existing.firstOrNull() == packageName) return@edit
+            val updated = listOf(packageName) + existing.filter { it != packageName }
+            preferences[KEY_TYPED_APPS_JSON] = themeJson.encodeToString(updated)
         }
     }
 
