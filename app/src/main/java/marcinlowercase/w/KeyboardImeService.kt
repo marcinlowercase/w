@@ -96,8 +96,6 @@ class KeyboardImeService : InputMethodService(), LifecycleOwner, ViewModelStoreO
         currentSelEnd = attribute?.initialSelEnd ?: 0
         currentTargetPackageName = attribute?.packageName
         recordCurrentApp(currentTargetPackageName)
-        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-        updateSubtypeMode(imm?.currentInputMethodSubtype)
         updateBrowserDesign()
     }
 
@@ -276,6 +274,8 @@ class KeyboardImeService : InputMethodService(), LifecycleOwner, ViewModelStoreO
                 }
             }
         }
+        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        updateSubtypeMode(imm?.currentInputMethodSubtype)
         updateBrowserDesign()
         registerBrowserDesignObserver()
         savedStateRegistryController.performRestore(null)
