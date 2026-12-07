@@ -160,6 +160,15 @@ class KeyboardViewModel : ViewModel() {
         }
     }
 
+    fun clearAllModifiers() {
+        ctrlArmed.value = false
+        ctrlShiftArmed.value = false
+        altArmed.value = false
+        altShiftArmed.value = false
+        shiftState.value = ShiftState.OFF
+        activePopupKeyId.value = null
+    }
+
     private fun executeMacro(command: String) {
         val steps = MacroParser.parse(command)
         if (steps.isEmpty()) return

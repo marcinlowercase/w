@@ -303,11 +303,19 @@ class KeyboardImeService : InputMethodService(), LifecycleOwner, ViewModelStoreO
 
     override fun onStartInputView(editorInfo: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(editorInfo, restarting)
+        if (!restarting) {
+            viewModel.clearAllModifiers()
+        }
         if (editorInfo?.packageName != null) {
             currentTargetPackageName = editorInfo.packageName
             recordCurrentApp(currentTargetPackageName)
         }
         updateBrowserDesign()
+    }
+
+    override fun onWindowShown() {
+        super.onWindowShown()
+        viewModel.clearAllModifiers()
     }
 
     private fun updateBrowserDesign(orientation: Int = resources.configuration.orientation) {
