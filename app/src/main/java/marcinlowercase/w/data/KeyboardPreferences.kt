@@ -9,6 +9,12 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import marcinlowercase.w.model.KeyboardThemeMode
 
+enum class SystemFontStyle(val key: String, val label: String) {
+    MONOSPACE("monospace", "monospace"),
+    SANS("sans", "sans"),
+    SERIF("serif", "serif")
+}
+
 val Context.dataStore by preferencesDataStore(name = "keyboard_preferences")
 
 class KeyboardPreferences(private val context: Context) {
@@ -19,6 +25,7 @@ class KeyboardPreferences(private val context: Context) {
         val KEY_HIGHLIGHT_COLOR = androidx.datastore.preferences.core.longPreferencesKey("highlight_color_long")
         val KEY_CUSTOM_FONT_PATH = stringPreferencesKey("custom_font_path")
         val KEY_CUSTOM_FONT_NAME = stringPreferencesKey("custom_font_name")
+        val KEY_SYSTEM_FONT_STYLE = stringPreferencesKey("system_font_style")
         val KEY_SOUND_ENABLED = androidx.datastore.preferences.core.booleanPreferencesKey("sound_on_keypress")
         val KEY_OUTSYNC_ENABLED = androidx.datastore.preferences.core.booleanPreferencesKey("outsync_enabled")
         val KEY_ROUND_CORNER_ENABLED = androidx.datastore.preferences.core.booleanPreferencesKey("round_corner_enabled")
@@ -85,8 +92,21 @@ class KeyboardPreferences(private val context: Context) {
                 preferences.remove(KEY_CUSTOM_FONT_NAME)
             } else {
                 preferences[KEY_CUSTOM_FONT_PATH] = path
-                preferences[KEY_CUSTOM_FONT_NAME] = name ?: "Custom Font"
+                preferences[KEY_CUSTOM_FONT_NAME] = name ?: "custom font"
             }
+        }
+    }
+
+    val systemFontStyle: Flow<SystemFontStyle> = context.dataStore.data.map { preferences ->
+        val stored = preferences[KEY_SYSTEM_FONT_STYLE]
+        SystemFontStyle.entries.find { it.key == stored } ?: SystemFontStyle.MONOSPACE
+    }
+
+    suspend fun setSystemFontStyle(style: SystemFontStyle) {
+        context.dataStore.edit { preferences ->
+            preferences[KEY_SYSTEM_FONT_STYLE] = style.key
+            preferences.remove(KEY_CUSTOM_FONT_PATH)
+            preferences.remove(KEY_CUSTOM_FONT_NAME)
         }
     }
 

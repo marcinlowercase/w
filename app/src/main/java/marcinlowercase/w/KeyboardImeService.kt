@@ -36,6 +36,7 @@ import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import androidx.compose.material3.darkColorScheme
@@ -48,6 +49,7 @@ import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import marcinlowercase.w.model.KeyboardThemeMode
 import marcinlowercase.w.data.KeyboardPreferences
+import marcinlowercase.w.data.SystemFontStyle
 import marcinlowercase.w.model.KeyDefinition
 import marcinlowercase.w.model.KeyType
 import marcinlowercase.w.model.KeyboardLayoutConfig
@@ -250,8 +252,10 @@ class KeyboardImeService : InputMethodService(), LifecycleOwner, ViewModelStoreO
             }
         }
         serviceScope.launch {
-            preferences.customFontPath.collect { path ->
-                viewModel.fontFamily.value = loadFontFamilyFromPath(path)
+            combine(preferences.customFontPath, preferences.systemFontStyle) { path, style ->
+                loadFontFamilyFromPath(path, style)
+            }.collect { resolvedFont ->
+                viewModel.fontFamily.value = resolvedFont
             }
         }
         viewModel.layoutConfig.value = marcinlowercase.w.model.DefaultLayout.create(this)
@@ -381,14 +385,19 @@ class KeyboardImeService : InputMethodService(), LifecycleOwner, ViewModelStoreO
         updateBrowserDesign(newConfig.orientation)
     }
 
-    private fun loadFontFamilyFromPath(path: String?): FontFamily {
-        if (path.isNullOrEmpty()) return FontFamily.Monospace
+    private fun loadFontFamilyFromPath(path: String?, style: SystemFontStyle): FontFamily {
+        val fallback = when (style) {
+            SystemFontStyle.MONOSPACE -> FontFamily.Monospace
+            SystemFontStyle.SANS -> FontFamily.SansSerif
+            SystemFontStyle.SERIF -> FontFamily.Serif
+        }
+        if (path.isNullOrEmpty()) return fallback
         val file = File(path)
-        if (!file.exists() || !file.canRead()) return FontFamily.Monospace
+        if (!file.exists() || !file.canRead()) return fallback
         return try {
             FontFamily(Font(file))
         } catch (_: Exception) {
-            FontFamily.Monospace
+            fallback
         }
     }
 

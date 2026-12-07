@@ -11,6 +11,7 @@ import android.net.Uri
 import android.os.Build
 import androidx.compose.foundation.layout.PaddingValues
 import android.os.Bundle
+import android.provider.OpenableColumns
 import android.provider.Settings
 import android.view.ViewTreeObserver
 import android.view.inputmethod.InputMethodManager
@@ -73,6 +74,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -86,6 +88,7 @@ import androidx.lifecycle.LifecycleOwner
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import marcinlowercase.w.data.KeyboardPreferences
+import marcinlowercase.w.data.SystemFontStyle
 import marcinlowercase.w.model.DefaultLayout
 import marcinlowercase.w.model.KeyDefinition
 import marcinlowercase.w.model.KeyType
@@ -152,7 +155,9 @@ fun SettingsScreen(
     val portraitKeyHeightState = preferences.portraitKeyHeightDp.collectAsState(initial = 53)
     val landscapeKeyHeightState = preferences.landscapeKeyHeightDp.collectAsState(initial = 38)
     val highlightColorState = preferences.highlightColorLong.collectAsState(initial = 0xFF001FFFL)
+    val customFontPathState = preferences.customFontPath.collectAsState(initial = null)
     val customFontNameState = preferences.customFontName.collectAsState(initial = null)
+    val systemFontStyleState = preferences.systemFontStyle.collectAsState(initial = SystemFontStyle.MONOSPACE)
     val soundEnabledState = preferences.soundEnabled.collectAsState(initial = true)
     val outsyncEnabledState = preferences.outsyncEnabled.collectAsState(initial = true)
     val roundCornerEnabledState = preferences.roundCornerEnabled.collectAsState(initial = false)
@@ -226,7 +231,7 @@ fun SettingsScreen(
                             input.copyTo(output)
                         }
                     }
-                    val fileName = uri.lastPathSegment?.substringAfterLast('/') ?: "custom font"
+                    val fileName = getFileNameFromUri(context, uri)
                     preferences.setCustomFont(fontFile.absolutePath, fileName)
                 }
             }
@@ -499,13 +504,85 @@ fun SettingsScreen(
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
-                    text = "import any TTF or OTF font file (like JetBrains Mono, Fira Code, or Hack) to use on all keycaps.",
+                    text = "choose a system font or import any TTF or OTF font file (like JetBrains Mono, Fira Code, or Hack) to use on all keycaps.",
                     fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
-                val highlightColorState = preferences.highlightColorLong.collectAsState(initial = 0xFF001FFF)
                 val activeAccent = Color(highlightColorState.value)
+                val onAccent = if (activeAccent.luminance() > 0.5f) Color.Black else Color.White
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    SystemFontStyle.entries.forEach { style ->
+                        val isSelected = customFontNameState.value == null && systemFontStyleState.value == style
+                        val bgColor = if (isSelected) activeAccent else MaterialTheme.colorScheme.surfaceVariant
+                        val textColor = if (isSelected) onAccent else MaterialTheme.colorScheme.onSurfaceVariant
+                        val previewFamily = when (style) {
+                            SystemFontStyle.MONOSPACE -> FontFamily.Monospace
+                            SystemFontStyle.SANS -> FontFamily.SansSerif
+                            SystemFontStyle.SERIF -> FontFamily.Serif
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(42.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(bgColor)
+                                .clickable {
+                                    coroutineScope.launch {
+                                        val fontFile = File(context.filesDir, "custom_keyboard_font.ttf")
+                                        if (fontFile.exists()) fontFile.delete()
+                                        preferences.setSystemFontStyle(style)
+                                    }
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = style.label,
+                                color = textColor,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                fontFamily = previewFamily
+                            )
+                        }
+                    }
+                }
+
+                val customFontPath = customFontPathState.value
+                val customFontModified = customFontPath?.let { File(it).lastModified() } ?: 0L
+                val customFontFamily = remember(customFontPath, customFontNameState.value, customFontModified) {
+                    if (customFontPath.isNullOrEmpty()) {
+                        null
+                    } else {
+                        val file = File(customFontPath)
+                        if (file.exists() && file.canRead()) {
+                            try {
+                                FontFamily(Font(file))
+                            } catch (_: Exception) {
+                                null
+                            }
+                        } else {
+                            null
+                        }
+                    }
+                }
+                val currentFontLabel = customFontNameState.value ?: when (systemFontStyleState.value) {
+                    SystemFontStyle.MONOSPACE -> "system monospace"
+                    SystemFontStyle.SANS -> "system sans"
+                    SystemFontStyle.SERIF -> "system serif"
+                }
+                val currentFontFamily = when {
+                    customFontFamily != null -> customFontFamily
+                    customFontNameState.value != null -> FontFamily.Default
+                    systemFontStyleState.value == SystemFontStyle.MONOSPACE -> FontFamily.Monospace
+                    systemFontStyleState.value == SystemFontStyle.SANS -> FontFamily.SansSerif
+                    else -> FontFamily.Serif
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -516,9 +593,9 @@ fun SettingsScreen(
                         fontWeight = FontWeight.Medium
                     )
                     Text(
-                        text = customFontNameState.value ?: "default monospace",
+                        text = currentFontLabel,
                         fontWeight = FontWeight.Bold,
-                        fontFamily = FontFamily.Monospace,
+                        fontFamily = currentFontFamily,
                         color = activeAccent
                     )
                 }
@@ -690,6 +767,35 @@ fun SettingsScreen(
             }
         }
     }
+}
+
+fun getFileNameFromUri(context: Context, uri: Uri): String {
+    val rawName = if (uri.scheme == "content") {
+        runCatching {
+            context.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (index >= 0) {
+                        val name = cursor.getString(index)
+                        if (!name.isNullOrBlank()) return@runCatching name
+                    }
+                }
+                null
+            }
+        }.getOrNull()
+    } else {
+        null
+    } ?: uri.lastPathSegment?.substringAfterLast('/')
+
+    return rawName?.substringBeforeLast('.')?.takeIf { it.isNotBlank() }
+        ?: rawName?.takeIf { it.isNotBlank() }
+        ?: "custom font"
 }
 
 fun isBrowserInstalled(context: Context): Boolean {
