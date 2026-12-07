@@ -5,10 +5,15 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.Color
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import marcinlowercase.w.model.DefaultLayout
 import marcinlowercase.w.model.KeyDefinition
 import marcinlowercase.w.model.KeyType
 import marcinlowercase.w.model.KeyboardThemeMode
+import marcinlowercase.w.model.MacroParser
+import marcinlowercase.w.model.MacroStep
 import marcinlowercase.w.model.PopupDirection
 import marcinlowercase.w.model.VietnameseMode
 import marcinlowercase.w.model.SecondaryBindings
@@ -34,8 +39,8 @@ class KeyboardViewModel : ViewModel() {
     val roundCornerEnabled = mutableStateOf(false)
     val themeMode = mutableStateOf(KeyboardThemeMode.SYSTEM)
     val vietnameseMode = mutableStateOf(VietnameseMode.OFF)
-    val settingsShortcut = mutableStateOf("Ctrl+Alt+Shift+,")
-    val languageSwitchShortcut = mutableStateOf("Ctrl+Shift+q")
+    val settingsShortcut = mutableStateOf("[ctrl][alt][shift],")
+    val languageSwitchShortcut = mutableStateOf("[ctrl][shift]q")
     var audioManager: AudioManager? = null
     private var lastShiftPressTime = 0L
 
@@ -145,31 +150,99 @@ class KeyboardViewModel : ViewModel() {
         }
     }
 
-    private fun isMacroCommand(text: String): Boolean {
-        val upper = text.uppercase().trim()
-        return upper.contains("CTRL+") || upper.contains("ALT+") || upper.contains("SHIFT+")
+    private fun clearTransientModifiers() {
+        ctrlArmed.value = false
+        ctrlShiftArmed.value = false
+        altArmed.value = false
+        altShiftArmed.value = false
+        if (shiftState.value == ShiftState.SHIFTED) {
+            shiftState.value = ShiftState.OFF
+        }
     }
 
     private fun executeMacro(command: String) {
-        val parts = command.uppercase().split("+").map { it.trim() }
-        var meta = 0
-        var keyChar = ""
+        val steps = MacroParser.parse(command)
+        if (steps.isEmpty()) return
 
-        parts.forEach { part ->
-            when (part) {
-                "CTRL" -> meta = meta or android.view.KeyEvent.META_CTRL_ON or android.view.KeyEvent.META_CTRL_LEFT_ON
-                "ALT" -> meta = meta or android.view.KeyEvent.META_ALT_ON or android.view.KeyEvent.META_ALT_LEFT_ON
-                "SHIFT" -> meta = meta or android.view.KeyEvent.META_SHIFT_ON or android.view.KeyEvent.META_SHIFT_LEFT_ON
-                else -> keyChar = part
+        viewModelScope.launch {
+            for (index in steps.indices) {
+                val step = steps[index]
+                var didDispatch = false
+                when (step) {
+                    is MacroStep.SpecialKey -> when (step.token) {
+                        "ctrl" -> toggleModifier("ctrl")
+                        "alt" -> toggleModifier("alt")
+                        "shift" -> toggleModifier("shift")
+                        "caps" -> {
+                            shiftState.value = if (shiftState.value == ShiftState.CAPS_LOCK) {
+                                ShiftState.OFF
+                            } else {
+                                ShiftState.CAPS_LOCK
+                            }
+                        }
+                        "enter" -> {
+                            dispatchSingleKey(KeyDefinition("enter", "↵", type = KeyType.ENTER))
+                            didDispatch = true
+                        }
+                        "backspace" -> {
+                            dispatchSingleKey(KeyDefinition("backspace", "⌫", type = KeyType.BACKSPACE))
+                            didDispatch = true
+                        }
+                        "tab" -> {
+                            dispatchSingleKey(KeyDefinition("tab", "TAB", type = KeyType.MODIFIER))
+                            didDispatch = true
+                        }
+                        "esc" -> {
+                            dispatchSingleKey(KeyDefinition("esc", "ESC", type = KeyType.MODIFIER))
+                            didDispatch = true
+                        }
+                        "space" -> {
+                            dispatchSingleKey(KeyDefinition("space", " ", type = KeyType.SPACE))
+                            didDispatch = true
+                        }
+                        "del" -> {
+                            dispatchSingleKey(KeyDefinition("del", "DEL", type = KeyType.BACKSPACE), forceForwardDel = true)
+                            didDispatch = true
+                        }
+                        "left", "right", "up", "down", "home", "end" -> {
+                            dispatchSingleKey(KeyDefinition(step.token, step.token.uppercase(), type = KeyType.ARROW))
+                            didDispatch = true
+                        }
+                    }
+                    is MacroStep.Character -> {
+                        val chStr = step.char.toString()
+                        dispatchSingleKey(KeyDefinition(id = chStr, primaryChar = chStr, type = KeyType.CHARACTER))
+                        didDispatch = true
+                    }
+                }
+                if (didDispatch && index < steps.lastIndex) {
+                    delay(40L)
+                }
             }
         }
+    }
 
-        val macroKey = KeyDefinition(
-            id = "macro_${keyChar.lowercase()}",
-            primaryChar = keyChar,
-            type = KeyType.CHARACTER
-        )
-        onKeyPressHandler?.invoke(macroKey, meta)
+    private fun dispatchSingleKey(key: KeyDefinition, forceForwardDel: Boolean = false): Boolean {
+        val resolvedPayload = resolveDisplayedChar(key)
+        var metaState = 0
+        if (ctrlArmed.value) {
+            metaState = metaState or android.view.KeyEvent.META_CTRL_ON or android.view.KeyEvent.META_CTRL_LEFT_ON
+        }
+        if (altArmed.value) {
+            metaState = metaState or android.view.KeyEvent.META_ALT_ON or android.view.KeyEvent.META_ALT_LEFT_ON
+        }
+        val hadCtrlOrAlt = ctrlArmed.value || altArmed.value
+        val applyShiftMeta = forceForwardDel || ctrlShiftArmed.value || altShiftArmed.value ||
+            (shiftState.value == ShiftState.SHIFTED && (hadCtrlOrAlt || key.type != KeyType.CHARACTER))
+        if (applyShiftMeta) {
+            metaState = metaState or android.view.KeyEvent.META_SHIFT_ON or android.view.KeyEvent.META_SHIFT_LEFT_ON
+        }
+
+        val resolved = key.copy(primaryChar = resolvedPayload)
+        val handled = onKeyPressHandler?.invoke(resolved, metaState) ?: false
+
+        clearTransientModifiers()
+        return handled
     }
 
     fun pressKey(key: KeyDefinition): Boolean {
@@ -189,55 +262,20 @@ class KeyboardViewModel : ViewModel() {
         }
 
         val resolvedPayload = resolveDisplayedChar(key)
-        if (isMacroCommand(resolvedPayload)) {
+        if (MacroParser.hasMacroSyntax(resolvedPayload)) {
             executeMacro(resolvedPayload)
-            ctrlArmed.value = false
-            ctrlShiftArmed.value = false
-            altArmed.value = false
-            altShiftArmed.value = false
-            if (shiftState.value == ShiftState.SHIFTED) {
-                shiftState.value = ShiftState.OFF
-            }
             return true
         }
 
-        var metaState = 0
-        if (ctrlArmed.value) {
-            metaState = metaState or android.view.KeyEvent.META_CTRL_ON or android.view.KeyEvent.META_CTRL_LEFT_ON
-        }
-        if (altArmed.value) {
-            metaState = metaState or android.view.KeyEvent.META_ALT_ON or android.view.KeyEvent.META_ALT_LEFT_ON
-        }
-        val hadCtrlOrAlt = ctrlArmed.value || altArmed.value
-        val applyShiftMeta = ctrlShiftArmed.value || altShiftArmed.value ||
-            (shiftState.value == ShiftState.SHIFTED && (hadCtrlOrAlt || key.type != KeyType.CHARACTER))
-        if (applyShiftMeta) {
-            metaState = metaState or android.view.KeyEvent.META_SHIFT_ON or android.view.KeyEvent.META_SHIFT_LEFT_ON
-        }
-
-        val resolved = key.copy(primaryChar = resolvedPayload)
-        val handled = onKeyPressHandler?.invoke(resolved, metaState) ?: false
-
-        if (ctrlArmed.value) {
-            ctrlArmed.value = false
-            ctrlShiftArmed.value = false
-        }
-        if (altArmed.value) {
-            altArmed.value = false
-            altShiftArmed.value = false
-        }
-        if ((key.type == KeyType.CHARACTER || key.type == KeyType.BACKSPACE || key.type == KeyType.SPACE || key.id == "tab" || key.id == "esc" || (key.type == KeyType.ENTER && hadCtrlOrAlt)) && shiftState.value == ShiftState.SHIFTED) {
-            shiftState.value = ShiftState.OFF
-        }
-
-        return handled
+        return dispatchSingleKey(key)
     }
 
     fun selectPopup(symbol: String) {
         val payload = symbol
         val hasModifiers = ctrlArmed.value || altArmed.value || ctrlShiftArmed.value || altShiftArmed.value
-        if (isMacroCommand(payload)) {
+        if (MacroParser.hasMacroSyntax(payload)) {
             executeMacro(payload)
+            return
         } else if (hasModifiers) {
             var metaState = 0
             if (ctrlArmed.value) {
@@ -261,13 +299,7 @@ class KeyboardViewModel : ViewModel() {
         } else {
             onTextCommitHandler?.invoke(payload)
         }
-        ctrlArmed.value = false
-        ctrlShiftArmed.value = false
-        altArmed.value = false
-        altShiftArmed.value = false
-        if (shiftState.value == ShiftState.SHIFTED) {
-            shiftState.value = ShiftState.OFF
-        }
+        clearTransientModifiers()
     }
 
     fun glideCursor(delta: Int): Boolean {

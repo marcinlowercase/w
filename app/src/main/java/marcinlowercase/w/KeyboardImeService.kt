@@ -53,6 +53,8 @@ import marcinlowercase.w.data.SystemFontStyle
 import marcinlowercase.w.model.KeyDefinition
 import marcinlowercase.w.model.KeyType
 import marcinlowercase.w.model.KeyboardLayoutConfig
+import marcinlowercase.w.model.MacroParser
+import marcinlowercase.w.model.MacroStep
 import marcinlowercase.w.model.ShiftState
 import marcinlowercase.w.model.ThemeSettings
 import marcinlowercase.w.ui.KeyboardDimens
@@ -135,12 +137,25 @@ class KeyboardImeService : InputMethodService(), LifecycleOwner, ViewModelStoreO
     }
 
     private fun matchesShortcut(shortcutStr: String, key: KeyDefinition, metaState: Int): Boolean {
-        val parts = shortcutStr.uppercase().split("+").map { it.trim() }.filter { it.isNotEmpty() }
-        if (parts.isEmpty()) return false
+        val steps = MacroParser.parse(shortcutStr)
+        if (steps.isEmpty()) return false
 
-        val reqCtrl = parts.contains("CTRL") || parts.contains("CONTROL")
-        val reqAlt = parts.contains("ALT")
-        val reqShift = parts.contains("SHIFT")
+        var reqCtrl = false
+        var reqAlt = false
+        var reqShift = false
+        var expectedStep: MacroStep? = null
+
+        for (step in steps) {
+            when (step) {
+                is MacroStep.SpecialKey -> when (step.token) {
+                    "ctrl" -> reqCtrl = true
+                    "alt" -> reqAlt = true
+                    "shift" -> reqShift = true
+                    else -> expectedStep = step
+                }
+                is MacroStep.Character -> expectedStep = step
+            }
+        }
 
         val isCtrl = (metaState and KeyEvent.META_CTRL_ON) != 0
         val isAlt = (metaState and KeyEvent.META_ALT_ON) != 0
@@ -150,18 +165,22 @@ class KeyboardImeService : InputMethodService(), LifecycleOwner, ViewModelStoreO
             return false
         }
 
-        val keyParts = parts.filter { it !in listOf("CTRL", "CONTROL", "ALT", "SHIFT") }
-        if (keyParts.isEmpty()) return false
-
-        val expectedKey = keyParts.first()
-        return when {
-            expectedKey == "SPACE" -> key.type == KeyType.SPACE || key.id == "space"
-            expectedKey == "ENTER" -> key.type == KeyType.ENTER || key.id == "enter"
-            expectedKey == "TAB" -> key.id == "tab"
-            expectedKey == "ESC" -> key.id == "esc"
-            expectedKey.length == 1 -> key.id.equals(expectedKey, ignoreCase = true) ||
-                    key.primaryChar.equals(expectedKey, ignoreCase = true)
-            else -> key.id.equals(expectedKey, ignoreCase = true)
+        val target = expectedStep ?: return false
+        return when (target) {
+            is MacroStep.SpecialKey -> when (target.token) {
+                "space" -> key.type == KeyType.SPACE || key.id == "space"
+                "enter" -> key.type == KeyType.ENTER || key.id == "enter"
+                "tab" -> key.id == "tab"
+                "esc" -> key.id == "esc"
+                "backspace" -> key.type == KeyType.BACKSPACE && key.id != "del"
+                "del" -> key.id == "del"
+                "left", "right", "up", "down", "home", "end" -> key.id.equals(target.token, ignoreCase = true)
+                else -> false
+            }
+            is MacroStep.Character -> {
+                val ch = target.char.toString()
+                key.id.equals(ch, ignoreCase = true) || key.primaryChar.equals(ch, ignoreCase = true)
+            }
         }
     }
 
@@ -504,6 +523,18 @@ class KeyboardImeService : InputMethodService(), LifecycleOwner, ViewModelStoreO
             val isShiftOn = (metaState and KeyEvent.META_SHIFT_ON) != 0
             val isCtrlOn = (metaState and KeyEvent.META_CTRL_ON) != 0
 
+            if (key.id == "del") {
+                if (isCtrlOn) {
+                    val cleanMeta = metaState and (KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON).inv()
+                    val now = android.os.SystemClock.uptimeMillis()
+                    ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_FORWARD_DEL, 0, cleanMeta))
+                    ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_FORWARD_DEL, 0, cleanMeta))
+                    return true
+                }
+                sendDownUpKeyEvents(KeyEvent.KEYCODE_FORWARD_DEL)
+                return true
+            }
+
             if (isCtrlOn) {
                 val now = android.os.SystemClock.uptimeMillis()
                 ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL, 0, metaState))
@@ -720,8 +751,15 @@ class KeyboardImeService : InputMethodService(), LifecycleOwner, ViewModelStoreO
         if (key.type == KeyType.ENTER || key.primaryChar.equals("ENTER", ignoreCase = true)) return KeyEvent.KEYCODE_ENTER
         if (key.type == KeyType.SPACE || key.primaryChar.equals("SPACE", ignoreCase = true)) return KeyEvent.KEYCODE_SPACE
         if (key.type == KeyType.BACKSPACE || key.primaryChar.equals("BACKSPACE", ignoreCase = true)) return KeyEvent.KEYCODE_DEL
+        if (key.primaryChar.equals("DEL", ignoreCase = true) || key.primaryChar.equals("DELETE", ignoreCase = true)) return KeyEvent.KEYCODE_FORWARD_DEL
         if (key.id == "tab" || key.primaryChar.equals("TAB", ignoreCase = true)) return KeyEvent.KEYCODE_TAB
         if (key.id == "esc" || key.primaryChar.equals("ESC", ignoreCase = true)) return KeyEvent.KEYCODE_ESCAPE
+        if (key.primaryChar.equals("LEFT", ignoreCase = true)) return KeyEvent.KEYCODE_DPAD_LEFT
+        if (key.primaryChar.equals("RIGHT", ignoreCase = true)) return KeyEvent.KEYCODE_DPAD_RIGHT
+        if (key.primaryChar.equals("UP", ignoreCase = true)) return KeyEvent.KEYCODE_DPAD_UP
+        if (key.primaryChar.equals("DOWN", ignoreCase = true)) return KeyEvent.KEYCODE_DPAD_DOWN
+        if (key.primaryChar.equals("HOME", ignoreCase = true)) return KeyEvent.KEYCODE_MOVE_HOME
+        if (key.primaryChar.equals("END", ignoreCase = true)) return KeyEvent.KEYCODE_MOVE_END
 
         val ch = key.primaryChar.trim().firstOrNull() ?: return KeyEvent.KEYCODE_UNKNOWN
         return when {
@@ -761,15 +799,16 @@ class KeyboardImeService : InputMethodService(), LifecycleOwner, ViewModelStoreO
     }
 
     private fun handleArrow(id: String) {
-        val ic = currentInputConnection ?: return
         val keyCode = when (id) {
             "left" -> KeyEvent.KEYCODE_DPAD_LEFT
             "right" -> KeyEvent.KEYCODE_DPAD_RIGHT
             "up" -> KeyEvent.KEYCODE_DPAD_UP
             "down" -> KeyEvent.KEYCODE_DPAD_DOWN
+            "home" -> KeyEvent.KEYCODE_MOVE_HOME
+            "end" -> KeyEvent.KEYCODE_MOVE_END
             else -> return
         }
-        ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
+        sendDownUpKeyEvents(keyCode)
     }
 
     private var selectionAnchor: Int? = null

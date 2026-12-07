@@ -24,9 +24,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -66,15 +66,20 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.text.font.Font
@@ -88,7 +93,13 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import marcinlowercase.w.data.KeyboardPreferences
 import marcinlowercase.w.data.SystemFontStyle
@@ -175,8 +186,8 @@ fun SettingsScreen(
     val outsyncEnabledState = preferences.outsyncEnabled.collectAsState(initial = true)
     val themeModeState = preferences.themeMode.collectAsState(initial = KeyboardThemeMode.SYSTEM)
     val perAppThemesState = preferences.perAppThemes.collectAsState(initial = emptyMap())
-    val settingsShortcutState = preferences.settingsShortcut.collectAsState(initial = "Ctrl+Alt+Shift+,")
-    val languageShortcutState = preferences.languageSwitchShortcut.collectAsState(initial = "Ctrl+Shift+q")
+    val settingsShortcutState = preferences.settingsShortcut.collectAsState(initial = "[ctrl][alt][shift],")
+    val languageShortcutState = preferences.languageSwitchShortcut.collectAsState(initial = "[ctrl][shift]q")
     val onboardingCompletedState = preferences.onboardingCompleted.collectAsState(initial = null)
     var settingsShortcutInput by remember(settingsShortcutState.value) { mutableStateOf(settingsShortcutState.value) }
     var shortcutInput by remember(languageShortcutState.value) { mutableStateOf(languageShortcutState.value) }
@@ -419,7 +430,7 @@ fun SettingsScreen(
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
-                    text = "keyboard shortcut to open the settings screen (default: Ctrl+Alt+Shift+,).",
+                    text = "keyboard shortcut to open the settings screen (default: [ctrl][alt][shift],).",
                     fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -428,10 +439,10 @@ fun SettingsScreen(
                     onValueChange = { newVal ->
                         settingsShortcutInput = newVal
                         coroutineScope.launch {
-                            preferences.setSettingsShortcut(newVal.ifBlank { "Ctrl+Alt+Shift+," })
+                            preferences.setSettingsShortcut(newVal.ifBlank { "[ctrl][alt][shift]," })
                         }
                     },
-                    placeholder = { Text("Ctrl+Alt+Shift+,") },
+                    placeholder = { Text("[ctrl][alt][shift],") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp)
@@ -453,7 +464,7 @@ fun SettingsScreen(
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
-                    text = "keyboard shortcut to cycle languages (default: Ctrl+Shift+q). supports combinations like Ctrl+Shift+q, Ctrl+Space, or Alt+Shift+z.",
+                    text = "keyboard shortcut to cycle languages (default: [ctrl][shift]q). supports combinations like [ctrl][shift]q, [ctrl][space], or [alt][shift]z.",
                     fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -462,10 +473,10 @@ fun SettingsScreen(
                     onValueChange = { newVal ->
                         shortcutInput = newVal
                         coroutineScope.launch {
-                            preferences.setLanguageSwitchShortcut(newVal.ifBlank { "Ctrl+Shift+q" })
+                            preferences.setLanguageSwitchShortcut(newVal.ifBlank { "[ctrl][shift]q" })
                         }
                     },
-                    placeholder = { Text("Ctrl+Shift+q") },
+                    placeholder = { Text("[ctrl][shift]q") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp)
@@ -1102,29 +1113,60 @@ fun KeyMappingScreen(onNavigateBack: () -> Unit) {
     val coroutineScope = rememberCoroutineScope()
     val preferences = remember { KeyboardPreferences(context) }
 
+    val appContext = context.applicationContext
+    val focusManager = LocalFocusManager.current
     val savedJson by preferences.layoutConfigJson.collectAsState(initial = null)
     var layoutConfig by remember { mutableStateOf(DefaultLayout.create(context)) }
     var selectedKeyId by remember { mutableStateOf("c") }
     var availableSpaceLanguages by remember { mutableStateOf(getAvailableSpaceLanguages(context)) }
+    var hasLoadedInitialConfig by remember { mutableStateOf(false) }
+    var lastSavedJson by remember { mutableStateOf<String?>(null) }
+    var latestPendingConfig by remember { mutableStateOf<KeyboardLayoutConfig?>(null) }
+    var pendingSaveJob by remember { mutableStateOf<Job?>(null) }
+
+    fun flushPendingSave() {
+        val pending = latestPendingConfig ?: return
+        pendingSaveJob?.cancel()
+        pendingSaveJob = null
+        latestPendingConfig = null
+        val encoded = Json.encodeToString(pending)
+        lastSavedJson = encoded
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            KeyboardPreferences(appContext).setLayoutConfigJson(encoded)
+        }
+    }
 
     DisposableEffect(context) {
         val lifecycleOwner = context as? LifecycleOwner
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 availableSpaceLanguages = getAvailableSpaceLanguages(context)
+            } else if (event == Lifecycle.Event.ON_PAUSE) {
+                flushPendingSave()
             }
         }
         lifecycleOwner?.lifecycle?.addObserver(observer)
         onDispose {
             lifecycleOwner?.lifecycle?.removeObserver(observer)
+            flushPendingSave()
         }
     }
 
     LaunchedEffect(savedJson) {
+        if (pendingSaveJob?.isActive == true || latestPendingConfig != null) {
+            return@LaunchedEffect
+        }
         val currentJson = savedJson
+        if (hasLoadedInitialConfig && currentJson == lastSavedJson) {
+            return@LaunchedEffect
+        }
+        hasLoadedInitialConfig = true
         if (!currentJson.isNullOrEmpty()) {
             runCatching {
-                layoutConfig = Json.decodeFromString<KeyboardLayoutConfig>(currentJson)
+                val decoded = withContext(Dispatchers.Default) {
+                    Json.decodeFromString<KeyboardLayoutConfig>(currentJson)
+                }
+                layoutConfig = decoded
             }
         } else {
             layoutConfig = DefaultLayout.create(context)
@@ -1140,20 +1182,46 @@ fun KeyMappingScreen(onNavigateBack: () -> Unit) {
 
     fun saveConfig(updated: KeyboardLayoutConfig) {
         layoutConfig = updated
-        coroutineScope.launch {
-            preferences.setLayoutConfigJson(Json.encodeToString(updated))
+        latestPendingConfig = updated
+        pendingSaveJob?.cancel()
+        pendingSaveJob = coroutineScope.launch {
+            delay(250L)
+            val encoded = withContext(Dispatchers.Default) {
+                Json.encodeToString(updated)
+            }
+            lastSavedJson = encoded
+            latestPendingConfig = null
+            preferences.setLayoutConfigJson(encoded)
         }
     }
 
-    fun updateSelectedKey(transform: (KeyDefinition) -> KeyDefinition) {
+    fun saveConfigImmediate(updated: KeyboardLayoutConfig) {
+        pendingSaveJob?.cancel()
+        pendingSaveJob = null
+        latestPendingConfig = null
+        layoutConfig = updated
+        coroutineScope.launch {
+            val encoded = withContext(Dispatchers.Default) {
+                Json.encodeToString(updated)
+            }
+            lastSavedJson = encoded
+            preferences.setLayoutConfigJson(encoded)
+        }
+    }
+
+    fun updateKey(keyId: String, transform: (KeyDefinition) -> KeyDefinition) {
         val updatedRows = layoutConfig.rows.map { row ->
             KeyboardRow(
                 keys = row.keys.map { key ->
-                    if (key.id == selectedKeyId) transform(key) else key
+                    if (key.id == keyId) transform(key) else key
                 }
             )
         }
         saveConfig(layoutConfig.copy(rows = updatedRows))
+    }
+
+    fun updateSelectedKey(transform: (KeyDefinition) -> KeyDefinition) {
+        updateKey(selectedKeyId, transform)
     }
 
     val exportLauncher = rememberLauncherForActivityResult(
@@ -1177,7 +1245,7 @@ fun KeyMappingScreen(onNavigateBack: () -> Unit) {
                 context.contentResolver.openInputStream(uri)?.use { stream ->
                     val text = stream.bufferedReader().readText()
                     val parsed = Json { ignoreUnknownKeys = true }.decodeFromString<KeyboardLayoutConfig>(text)
-                    saveConfig(parsed)
+                    saveConfigImmediate(parsed)
                 }
             }
         }
@@ -1210,7 +1278,10 @@ fun KeyMappingScreen(onNavigateBack: () -> Unit) {
             TopAppBar(
                 title = { Text("key mapping", fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold) },
                 navigationIcon = {
-                    TextButton(onClick = onNavigateBack) {
+                    TextButton(onClick = {
+                        flushPendingSave()
+                        onNavigateBack()
+                    }) {
                         Text("back")
                     }
                 },
@@ -1222,6 +1293,10 @@ fun KeyMappingScreen(onNavigateBack: () -> Unit) {
                         Text("export")
                     }
                     TextButton(onClick = {
+                        pendingSaveJob?.cancel()
+                        pendingSaveJob = null
+                        latestPendingConfig = null
+                        lastSavedJson = null
                         layoutConfig = DefaultLayout.create(context)
                         coroutineScope.launch {
                             preferences.clearLayoutConfigJson()
@@ -1238,6 +1313,11 @@ fun KeyMappingScreen(onNavigateBack: () -> Unit) {
                 .fillMaxSize()
                 .padding(padding)
                 .imePadding()
+                .pointerInput(Unit) {
+                    detectTapGestures(onTap = {
+                        focusManager.clearFocus()
+                    })
+                }
                 .verticalScroll(rememberScrollState())
                 .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -1293,6 +1373,7 @@ fun KeyMappingScreen(onNavigateBack: () -> Unit) {
                                                 RoundedCornerShape(6.dp)
                                             )
                                             .clickable(enabled = isSelectable) {
+                                                focusManager.clearFocus()
                                                 selectedKeyId = key.id
                                             },
                                         contentAlignment = Alignment.Center
@@ -1549,7 +1630,7 @@ fun KeyMappingScreen(onNavigateBack: () -> Unit) {
                                 updateSelectedKey { it.copy(primaryChar = newChar) }
                             },
                             label = { Text("primary key / macro payload") },
-                            placeholder = { Text("e.g. 'c' or 'Ctrl+C' or code snippet") },
+                            placeholder = { Text("e.g. 'c', '[ctrl]c', or '[ctrl]a[ctrl]c'") },
                             modifier = Modifier.fillMaxWidth()
                         )
 
@@ -1577,7 +1658,7 @@ fun KeyMappingScreen(onNavigateBack: () -> Unit) {
                                     updateSelectedKey { it.copy(shiftPrimaryChar = newShiftChar.ifEmpty { null }) }
                                 },
                                 label = { Text("shift primary key / macro payload (optional)") },
-                                placeholder = { Text("e.g. '#' or 'Ctrl+C'") },
+                                placeholder = { Text("e.g. '#' or '[ctrl]c'") },
                                 modifier = Modifier.fillMaxWidth()
                             )
 
@@ -1606,43 +1687,55 @@ fun KeyMappingScreen(onNavigateBack: () -> Unit) {
                             fontWeight = FontWeight.SemiBold
                         )
 
+                        val currentKeyId = selectedKey.id
+
                         SecondaryDirectionEditor(
                             title = "center (default hold / corner hint)",
-                            contentValue = sec.center ?: selectedKey.hint ?: "",
+                            contentValue = sec.center ?: if (selectedKey.secondaries == null) (selectedKey.hint ?: "") else "",
                             onContentChange = { newContent ->
                                 val cleaned = newContent.ifEmpty { null }
                                 val displayCleaned = sec.centerDisplay?.ifEmpty { null }
                                 val hintText = displayCleaned ?: cleaned
-                                updateSelectedKey {
+                                updateKey(currentKeyId) {
+                                    val currentSec = it.secondaries ?: SecondaryBindings()
                                     it.copy(
                                         hint = hintText,
-                                        secondaries = sec.copy(center = cleaned)
+                                        secondaries = currentSec.copy(center = cleaned)
                                     )
                                 }
                             },
                             displayValue = sec.centerDisplay ?: "",
                             onDisplayChange = { newDisplay ->
                                 val cleanedDisplay = newDisplay.ifEmpty { null }
-                                val centerContent = sec.center ?: selectedKey.hint
-                                val hintText = cleanedDisplay ?: centerContent
-                                updateSelectedKey {
+                                updateKey(currentKeyId) {
+                                    val currentSec = it.secondaries ?: SecondaryBindings()
+                                    val hintText = cleanedDisplay ?: currentSec.center
                                     it.copy(
                                         hint = hintText,
-                                        secondaries = sec.copy(centerDisplay = cleanedDisplay)
+                                        secondaries = currentSec.copy(centerDisplay = cleanedDisplay)
                                     )
                                 }
                             },
                             onPickSvg = {
                                 pickSvg { svgText ->
                                     val cleanedDisplay = svgText.ifEmpty { null }
-                                    val centerContent = sec.center ?: selectedKey.hint
-                                    val hintText = cleanedDisplay ?: centerContent
-                                    updateSelectedKey {
+                                    updateKey(currentKeyId) {
+                                        val currentSec = it.secondaries ?: SecondaryBindings()
+                                        val hintText = cleanedDisplay ?: currentSec.center
                                         it.copy(
                                             hint = hintText,
-                                            secondaries = sec.copy(centerDisplay = cleanedDisplay)
+                                            secondaries = currentSec.copy(centerDisplay = cleanedDisplay)
                                         )
                                     }
+                                }
+                            },
+                            onClearDisplay = {
+                                updateKey(currentKeyId) {
+                                    val currentSec = it.secondaries ?: SecondaryBindings()
+                                    it.copy(
+                                        hint = currentSec.center,
+                                        secondaries = currentSec.copy(centerDisplay = null)
+                                    )
                                 }
                             }
                         )
@@ -1651,21 +1744,30 @@ fun KeyMappingScreen(onNavigateBack: () -> Unit) {
                             title = "swipe up",
                             contentValue = sec.top ?: "",
                             onContentChange = { newTop ->
-                                updateSelectedKey {
-                                    it.copy(secondaries = sec.copy(top = newTop.ifEmpty { null }))
+                                updateKey(currentKeyId) {
+                                    val currentSec = it.secondaries ?: SecondaryBindings()
+                                    it.copy(secondaries = currentSec.copy(top = newTop.ifEmpty { null }))
                                 }
                             },
                             displayValue = sec.topDisplay ?: "",
                             onDisplayChange = { newTopDisplay ->
-                                updateSelectedKey {
-                                    it.copy(secondaries = sec.copy(topDisplay = newTopDisplay.ifEmpty { null }))
+                                updateKey(currentKeyId) {
+                                    val currentSec = it.secondaries ?: SecondaryBindings()
+                                    it.copy(secondaries = currentSec.copy(topDisplay = newTopDisplay.ifEmpty { null }))
                                 }
                             },
                             onPickSvg = {
                                 pickSvg { svgText ->
-                                    updateSelectedKey {
-                                        it.copy(secondaries = sec.copy(topDisplay = svgText.ifEmpty { null }))
+                                    updateKey(currentKeyId) {
+                                        val currentSec = it.secondaries ?: SecondaryBindings()
+                                        it.copy(secondaries = currentSec.copy(topDisplay = svgText.ifEmpty { null }))
                                     }
+                                }
+                            },
+                            onClearDisplay = {
+                                updateKey(currentKeyId) {
+                                    val currentSec = it.secondaries ?: SecondaryBindings()
+                                    it.copy(secondaries = currentSec.copy(topDisplay = null))
                                 }
                             }
                         )
@@ -1674,21 +1776,30 @@ fun KeyMappingScreen(onNavigateBack: () -> Unit) {
                             title = "swipe down",
                             contentValue = sec.bottom ?: "",
                             onContentChange = { newBottom ->
-                                updateSelectedKey {
-                                    it.copy(secondaries = sec.copy(bottom = newBottom.ifEmpty { null }))
+                                updateKey(currentKeyId) {
+                                    val currentSec = it.secondaries ?: SecondaryBindings()
+                                    it.copy(secondaries = currentSec.copy(bottom = newBottom.ifEmpty { null }))
                                 }
                             },
                             displayValue = sec.bottomDisplay ?: "",
                             onDisplayChange = { newBottomDisplay ->
-                                updateSelectedKey {
-                                    it.copy(secondaries = sec.copy(bottomDisplay = newBottomDisplay.ifEmpty { null }))
+                                updateKey(currentKeyId) {
+                                    val currentSec = it.secondaries ?: SecondaryBindings()
+                                    it.copy(secondaries = currentSec.copy(bottomDisplay = newBottomDisplay.ifEmpty { null }))
                                 }
                             },
                             onPickSvg = {
                                 pickSvg { svgText ->
-                                    updateSelectedKey {
-                                        it.copy(secondaries = sec.copy(bottomDisplay = svgText.ifEmpty { null }))
+                                    updateKey(currentKeyId) {
+                                        val currentSec = it.secondaries ?: SecondaryBindings()
+                                        it.copy(secondaries = currentSec.copy(bottomDisplay = svgText.ifEmpty { null }))
                                     }
+                                }
+                            },
+                            onClearDisplay = {
+                                updateKey(currentKeyId) {
+                                    val currentSec = it.secondaries ?: SecondaryBindings()
+                                    it.copy(secondaries = currentSec.copy(bottomDisplay = null))
                                 }
                             }
                         )
@@ -1698,23 +1809,34 @@ fun KeyMappingScreen(onNavigateBack: () -> Unit) {
                             contentValue = if (isFirstColumn) "" else (sec.left ?: ""),
                             onContentChange = { newLeft ->
                                 if (!isFirstColumn) {
-                                    updateSelectedKey {
-                                        it.copy(secondaries = sec.copy(left = newLeft.ifEmpty { null }))
+                                    updateKey(currentKeyId) {
+                                        val currentSec = it.secondaries ?: SecondaryBindings()
+                                        it.copy(secondaries = currentSec.copy(left = newLeft.ifEmpty { null }))
                                     }
                                 }
                             },
                             displayValue = if (isFirstColumn) "" else (sec.leftDisplay ?: ""),
                             onDisplayChange = { newLeftDisplay ->
                                 if (!isFirstColumn) {
-                                    updateSelectedKey {
-                                        it.copy(secondaries = sec.copy(leftDisplay = newLeftDisplay.ifEmpty { null }))
+                                    updateKey(currentKeyId) {
+                                        val currentSec = it.secondaries ?: SecondaryBindings()
+                                        it.copy(secondaries = currentSec.copy(leftDisplay = newLeftDisplay.ifEmpty { null }))
                                     }
                                 }
                             },
                             onPickSvg = {
                                 pickSvg { svgText ->
-                                    updateSelectedKey {
-                                        it.copy(secondaries = sec.copy(leftDisplay = svgText.ifEmpty { null }))
+                                    updateKey(currentKeyId) {
+                                        val currentSec = it.secondaries ?: SecondaryBindings()
+                                        it.copy(secondaries = currentSec.copy(leftDisplay = svgText.ifEmpty { null }))
+                                    }
+                                }
+                            },
+                            onClearDisplay = {
+                                if (!isFirstColumn) {
+                                    updateKey(currentKeyId) {
+                                        val currentSec = it.secondaries ?: SecondaryBindings()
+                                        it.copy(secondaries = currentSec.copy(leftDisplay = null))
                                     }
                                 }
                             },
@@ -1726,23 +1848,34 @@ fun KeyMappingScreen(onNavigateBack: () -> Unit) {
                             contentValue = if (isLastColumn) "" else (sec.right ?: ""),
                             onContentChange = { newRight ->
                                 if (!isLastColumn) {
-                                    updateSelectedKey {
-                                        it.copy(secondaries = sec.copy(right = newRight.ifEmpty { null }))
+                                    updateKey(currentKeyId) {
+                                        val currentSec = it.secondaries ?: SecondaryBindings()
+                                        it.copy(secondaries = currentSec.copy(right = newRight.ifEmpty { null }))
                                     }
                                 }
                             },
                             displayValue = if (isLastColumn) "" else (sec.rightDisplay ?: ""),
                             onDisplayChange = { newRightDisplay ->
                                 if (!isLastColumn) {
-                                    updateSelectedKey {
-                                        it.copy(secondaries = sec.copy(rightDisplay = newRightDisplay.ifEmpty { null }))
+                                    updateKey(currentKeyId) {
+                                        val currentSec = it.secondaries ?: SecondaryBindings()
+                                        it.copy(secondaries = currentSec.copy(rightDisplay = newRightDisplay.ifEmpty { null }))
                                     }
                                 }
                             },
                             onPickSvg = {
                                 pickSvg { svgText ->
-                                    updateSelectedKey {
-                                        it.copy(secondaries = sec.copy(rightDisplay = svgText.ifEmpty { null }))
+                                    updateKey(currentKeyId) {
+                                        val currentSec = it.secondaries ?: SecondaryBindings()
+                                        it.copy(secondaries = currentSec.copy(rightDisplay = svgText.ifEmpty { null }))
+                                    }
+                                }
+                            },
+                            onClearDisplay = {
+                                if (!isLastColumn) {
+                                    updateKey(currentKeyId) {
+                                        val currentSec = it.secondaries ?: SecondaryBindings()
+                                        it.copy(secondaries = currentSec.copy(rightDisplay = null))
                                     }
                                 }
                             },
@@ -1795,11 +1928,9 @@ fun getAvailableSpaceLanguages(context: Context): List<Pair<String, String>> {
 }
 
 @Composable
-fun rememberIsOverThreeLines(value: String, availableWidthDp: Dp): Boolean {
+fun rememberIsOverThreeLines(value: String, availableWidthPx: Int): Boolean {
     val textMeasurer = rememberTextMeasurer()
     val textStyle = LocalTextStyle.current
-    val density = LocalDensity.current
-    val availableWidthPx = with(density) { availableWidthDp.roundToPx() }
     return remember(value, availableWidthPx, textStyle) {
         if (value.isEmpty()) {
             false
@@ -1827,62 +1958,68 @@ fun ModifierDisplayField(
     enabled: Boolean = true
 ) {
     var isCollapsed by remember { mutableStateOf(false) }
+    var containerWidthPx by remember { mutableStateOf(0) }
+    val density = LocalDensity.current
+    val horizontalPaddingPx = with(density) { 32.dp.roundToPx() }
+    val minWidthPx = with(density) { 80.dp.roundToPx() }
+    val isLongText = rememberIsOverThreeLines(
+        value = value,
+        availableWidthPx = (containerWidthPx - horizontalPaddingPx).coerceAtLeast(minWidthPx)
+    )
+    val effectiveCollapsed = isCollapsed && isLongText
 
-    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-        val isLongText = rememberIsOverThreeLines(
-            value = value,
-            availableWidthDp = (maxWidth - 32.dp).coerceAtLeast(80.dp)
-        )
-        val effectiveCollapsed = isCollapsed && isLongText
-
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = label,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
-                    modifier = Modifier.weight(1f)
-                )
-                if (enabled) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (isLongText) {
-                            TextButton(
-                                onClick = { isCollapsed = !isCollapsed },
-                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                                modifier = Modifier.height(28.dp)
-                            ) {
-                                Text(
-                                    text = if (effectiveCollapsed) "expand" else "shrink",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
-                        }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .onSizeChanged { containerWidthPx = it.width },
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = label,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
+                modifier = Modifier.weight(1f)
+            )
+            if (enabled) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (isLongText) {
                         TextButton(
-                            onClick = onPickSvg,
+                            onClick = { isCollapsed = !isCollapsed },
                             contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
                             modifier = Modifier.height(28.dp)
                         ) {
-                            Text("open SVG", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = if (effectiveCollapsed) "expand" else "shrink",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
                         }
+                    }
+                    TextButton(
+                        onClick = onPickSvg,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                        modifier = Modifier.height(28.dp)
+                    ) {
+                        Text("open SVG", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
-            OutlinedTextField(
-                value = value,
-                onValueChange = onValueChange,
-                enabled = enabled,
-                singleLine = effectiveCollapsed,
-                maxLines = if (effectiveCollapsed) 1 else Int.MAX_VALUE,
-                placeholder = { Text(placeholder) },
-                modifier = Modifier.fillMaxWidth()
-            )
         }
+        OutlinedTextField(
+            value = value,
+            onValueChange = onValueChange,
+            enabled = enabled,
+            singleLine = effectiveCollapsed,
+            maxLines = if (effectiveCollapsed) 1 else Int.MAX_VALUE,
+            placeholder = { Text(placeholder) },
+            modifier = Modifier.fillMaxWidth()
+        )
     }
 }
 
@@ -1894,48 +2031,64 @@ fun SecondaryDirectionEditor(
     displayValue: String,
     onDisplayChange: (String) -> Unit,
     onPickSvg: () -> Unit,
+    onClearDisplay: () -> Unit,
     enabled: Boolean = true
 ) {
     var isCollapsed by remember { mutableStateOf(false) }
-    val isDisplayEnabled = enabled && (contentValue.isNotEmpty() || displayValue.isNotEmpty())
+    var containerWidthPx by remember { mutableStateOf(0) }
+    var payloadFocused by remember { mutableStateOf(false) }
+    var hadPayloadFocus by remember { mutableStateOf(false) }
+    val latestContent by rememberUpdatedState(contentValue)
+    val latestDisplay by rememberUpdatedState(displayValue)
+    val latestOnClearDisplay by rememberUpdatedState(onClearDisplay)
+
+    val density = LocalDensity.current
+    val gapPx = with(density) { 8.dp.roundToPx() }
+    val horizontalPaddingPx = with(density) { 32.dp.roundToPx() }
+    val minWidthPx = with(density) { 60.dp.roundToPx() }
+    val isDisplayEnabled = enabled && (contentValue.isNotEmpty() || (displayValue.isNotEmpty() && payloadFocused))
     val activeDisplayValue = if (enabled) displayValue else ""
+    val halfWidthPx = (((containerWidthPx - gapPx) / 2) - horizontalPaddingPx).coerceAtLeast(minWidthPx)
+    val isLongText = rememberIsOverThreeLines(
+        value = activeDisplayValue,
+        availableWidthPx = halfWidthPx
+    )
+    val effectiveCollapsed = isCollapsed && isLongText
 
-    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-        val halfWidth = ((maxWidth - 8.dp) / 2f - 32.dp).coerceAtLeast(60.dp)
-        val isLongText = rememberIsOverThreeLines(
-            value = activeDisplayValue,
-            availableWidthDp = halfWidth
-        )
-        val effectiveCollapsed = isCollapsed && isLongText
-
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = title,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
-                    modifier = Modifier.weight(1f)
-                )
-                if (isDisplayEnabled) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (isLongText) {
-                            TextButton(
-                                onClick = { isCollapsed = !isCollapsed },
-                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                                modifier = Modifier.height(28.dp)
-                            ) {
-                                Text(
-                                    text = if (effectiveCollapsed) "expand" else "shrink",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .onSizeChanged { containerWidthPx = it.width },
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = title,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
+                modifier = Modifier.weight(1f)
+            )
+            if (isDisplayEnabled) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (isLongText) {
+                        TextButton(
+                            onClick = { isCollapsed = !isCollapsed },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                            modifier = Modifier.height(28.dp)
+                        ) {
+                            Text(
+                                text = if (effectiveCollapsed) "expand" else "shrink",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
                         }
+                    }
+                    if (contentValue.isNotEmpty()) {
                         TextButton(
                             onClick = onPickSvg,
                             contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
@@ -1946,29 +2099,38 @@ fun SecondaryDirectionEditor(
                     }
                 }
             }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedTextField(
-                    value = if (enabled) contentValue else "",
-                    onValueChange = onContentChange,
-                    enabled = enabled,
-                    label = { Text("payload / macro") },
-                    placeholder = { Text("symbol or macro") },
-                    modifier = Modifier.weight(1f)
-                )
-                OutlinedTextField(
-                    value = activeDisplayValue,
-                    onValueChange = onDisplayChange,
-                    enabled = isDisplayEnabled,
-                    singleLine = effectiveCollapsed,
-                    maxLines = if (effectiveCollapsed) 1 else Int.MAX_VALUE,
-                    label = { Text("display / SVG") },
-                    placeholder = { Text("label or SVG") },
-                    modifier = Modifier.weight(1f)
-                )
-            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedTextField(
+                value = if (enabled) contentValue else "",
+                onValueChange = onContentChange,
+                enabled = enabled,
+                label = { Text("payload / macro") },
+                placeholder = { Text("symbol or [ctrl]c") },
+                modifier = Modifier
+                    .weight(1f)
+                    .onFocusChanged { focusState ->
+                        val nowFocused = focusState.isFocused
+                        if (hadPayloadFocus && !nowFocused && latestContent.isEmpty() && latestDisplay.isNotEmpty()) {
+                            latestOnClearDisplay()
+                        }
+                        hadPayloadFocus = nowFocused
+                        payloadFocused = nowFocused
+                    }
+            )
+            OutlinedTextField(
+                value = activeDisplayValue,
+                onValueChange = onDisplayChange,
+                enabled = isDisplayEnabled,
+                singleLine = effectiveCollapsed,
+                maxLines = if (effectiveCollapsed) 1 else Int.MAX_VALUE,
+                label = { Text("display / SVG") },
+                placeholder = { Text("label or SVG") },
+                modifier = Modifier.weight(1f)
+            )
         }
     }
 }

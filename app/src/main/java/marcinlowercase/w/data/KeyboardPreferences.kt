@@ -235,7 +235,7 @@ class KeyboardPreferences(private val context: Context) {
     }
 
     val settingsShortcut: Flow<String> = context.dataStore.data.map { preferences ->
-        preferences[KEY_SETTINGS_SHORTCUT] ?: "Ctrl+Alt+Shift+,"
+        preferences[KEY_SETTINGS_SHORTCUT] ?: "[ctrl][alt][shift],"
     }
 
     suspend fun setSettingsShortcut(shortcut: String) {
@@ -245,7 +245,7 @@ class KeyboardPreferences(private val context: Context) {
     }
 
     val languageSwitchShortcut: Flow<String> = context.dataStore.data.map { preferences ->
-        preferences[KEY_LANGUAGE_SWITCH_SHORTCUT] ?: "Ctrl+Shift+q"
+        preferences[KEY_LANGUAGE_SWITCH_SHORTCUT] ?: "[ctrl][shift]q"
     }
 
     suspend fun setLanguageSwitchShortcut(shortcut: String) {
