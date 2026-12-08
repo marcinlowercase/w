@@ -14,8 +14,8 @@ android {
         applicationId = "studio.oo1.keyboard"
         minSdk = 26
         targetSdk = 37
-        versionCode = 103
-        versionName = "0.3.0"
+        versionCode = 104
+        versionName = "0.4.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
