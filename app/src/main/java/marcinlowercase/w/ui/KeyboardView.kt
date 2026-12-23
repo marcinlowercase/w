@@ -8,6 +8,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -70,6 +71,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.findRootCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -91,6 +93,7 @@ import kotlinx.coroutines.launch
 import marcinlowercase.w.model.KeyDefinition
 import marcinlowercase.w.model.KeyType
 import marcinlowercase.w.model.KeyboardThemeMode
+import marcinlowercase.w.model.LauncherKeyState
 import marcinlowercase.w.model.PopupDirection
 import marcinlowercase.w.model.SecondaryBindings
 import kotlin.time.Duration.Companion.milliseconds
@@ -805,6 +808,16 @@ fun RemappableKeyView(key: KeyDefinition, isBottomRow: Boolean = false) {
     val isAltArmed = key.id == "alt" && viewModel.altArmed.value
     val isModifierArmed = (key.type == KeyType.SHIFT && isShiftActive) || isCtrlArmed || isAltArmed
 
+    val isLauncherMode = viewModel.isLauncherMode.value
+    val launcherState = if (isLauncherMode) {
+        when (liveKey.type) {
+            KeyType.CHARACTER -> viewModel.resolveCharacterLauncherState(liveKey)
+            KeyType.ENTER -> viewModel.resolveEnterLauncherState()
+            else -> null
+        }
+    } else {
+        null
+    }
     val displayedChar = viewModel.resolveDisplayedChar(key)
 
     val keyBackground = when {
@@ -853,6 +866,41 @@ fun RemappableKeyView(key: KeyDefinition, isBottomRow: Boolean = false) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val currentKey = viewModel.getKey(key.id)
+
+                    if (viewModel.isLauncherMode.value && (currentKey.type == KeyType.CHARACTER || currentKey.type == KeyType.ENTER)) {
+                        val hasSystemMod = viewModel.ctrlArmed.value || viewModel.altArmed.value
+                        if (hasSystemMod) {
+                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                            viewModel.playKeySound(currentKey.type)
+                            isPressedDown = true
+                            waitForUpOrCancellation()
+                            isPressedDown = false
+                            viewModel.pressKey(currentKey)
+                            return@awaitEachGesture
+                        }
+
+                        val activeLauncherState = if (currentKey.type == KeyType.CHARACTER) {
+                            viewModel.resolveCharacterLauncherState(currentKey)
+                        } else {
+                            viewModel.resolveEnterLauncherState()
+                        }
+
+                        if (activeLauncherState is LauncherKeyState.Disabled) {
+                            waitForUpOrCancellation()
+                            return@awaitEachGesture
+                        }
+
+                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        viewModel.playKeySound(currentKey.type)
+                        isPressedDown = true
+                        val up = waitForUpOrCancellation()
+                        isPressedDown = false
+                        if (up != null) {
+                            viewModel.handleLauncherKeyTap(currentKey)
+                        }
+                        return@awaitEachGesture
+                    }
+
                     view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                     viewModel.playKeySound(currentKey.type)
                     isPressedDown = true
@@ -1119,28 +1167,59 @@ fun RemappableKeyView(key: KeyDefinition, isBottomRow: Boolean = false) {
                 .clip(RoundedCornerShape(KeyboardDimens.keyCornerRadius))
                 .background(keyBackground)
         ) {
-            val effectiveHint = liveKey.secondaries?.getDisplay(PopupDirection.CENTER) ?: liveKey.hint
-            if (effectiveHint != null) {
-                if (isSvgOrPath(effectiveHint)) {
-                    SvgPathIcon(
-                        raw = effectiveHint,
-                        tint = hintColor,
+            if (!isLauncherMode) {
+                val effectiveHint = liveKey.secondaries?.getDisplay(PopupDirection.CENTER) ?: liveKey.hint
+                if (effectiveHint != null) {
+                    if (isSvgOrPath(effectiveHint)) {
+                        SvgPathIcon(
+                            raw = effectiveHint,
+                            tint = hintColor,
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = 3.dp, end = 4.dp)
+                                .size(if (isCompactKey) 9.dp else 11.dp)
+                        )
+                    } else {
+                        Text(
+                            text = effectiveHint,
+                            color = hintColor,
+                            fontSize = if (isCompactKey) 9.sp else 11.sp,
+                            fontFamily = activeFont,
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = 2.dp, end = 4.dp)
+                        )
+                    }
+                }
+            }
+
+            if (launcherState is LauncherKeyState.Disabled) {
+                return@Box
+            }
+
+            if (launcherState is LauncherKeyState.SingleApp) {
+                val iconBitmap = launcherState.app.icon
+                if (iconBitmap != null) {
+                    Image(
+                        bitmap = iconBitmap,
+                        contentDescription = launcherState.app.label,
+                        contentScale = ContentScale.Fit,
                         modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(top = 3.dp, end = 4.dp)
-                            .size(if (isCompactKey) 9.dp else 11.dp)
+                            .size(if (isCompactKey) 24.dp else 32.dp)
+                            .align(Alignment.Center)
+                            .clip(RoundedCornerShape(6.dp))
                     )
                 } else {
                     Text(
-                        text = effectiveHint,
-                        color = hintColor,
-                        fontSize = if (isCompactKey) 9.sp else 11.sp,
+                        text = launcherState.app.label.take(1),
+                        color = keyTextColor,
+                        fontSize = if (isCompactKey) 17.sp else 20.sp,
+                        fontWeight = FontWeight.SemiBold,
                         fontFamily = activeFont,
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(top = 2.dp, end = 4.dp)
+                        modifier = Modifier.align(Alignment.Center)
                     )
                 }
+                return@Box
             }
 
             val rawVisualLabel = when (liveKey.type) {
@@ -1227,7 +1306,7 @@ fun RemappableKeyView(key: KeyDefinition, isBottomRow: Boolean = false) {
         val primaryPopupWidth = slotWidth + (primaryPopupMargin * 2)
         val primaryPopupHeight = slotHeight + (primaryPopupMargin * 2)
 
-        if (key.type == KeyType.CHARACTER) {
+        if (!isLauncherMode && key.type == KeyType.CHARACTER) {
             val previewPlacementY = -(KeyboardDimens.rowGap + slotHeight + primaryPopupMargin)
 
             Box(
@@ -1669,6 +1748,8 @@ fun SpaceKeyView(key: KeyDefinition, isBottomRow: Boolean = false) {
     var isPressedDown by remember { mutableStateOf(false) }
     val isShiftOn = viewModel.shiftState.value != marcinlowercase.w.model.ShiftState.OFF
 
+    val isLauncherMode = viewModel.isLauncherMode.value
+    val spaceLauncherState = if (isLauncherMode) viewModel.resolveSpaceLauncherState() else null
     val extraBottomPadding = if (isBottomRow) viewModel.bottomChinPaddingDp.value.dp else 0.dp
     val spaceBg = if (isPressedDown) colors.keyPressed else colors.spaceKey
     val spaceTextColor = colors.textOnCharacter
@@ -1699,6 +1780,36 @@ fun SpaceKeyView(key: KeyDefinition, isBottomRow: Boolean = false) {
             .pointerInput(key.id) {
                 awaitEachGesture {
                     awaitFirstDown(requireUnconsumed = false)
+
+                    if (viewModel.isLauncherMode.value) {
+                        val hasSystemMod = viewModel.ctrlArmed.value || viewModel.altArmed.value
+                        if (hasSystemMod) {
+                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                            viewModel.playKeySound(KeyType.SPACE)
+                            isPressedDown = true
+                            waitForUpOrCancellation()
+                            isPressedDown = false
+                            viewModel.pressKey(key)
+                            return@awaitEachGesture
+                        }
+
+                        val activeState = viewModel.resolveSpaceLauncherState()
+                        if (activeState is LauncherKeyState.Disabled) {
+                            waitForUpOrCancellation()
+                            return@awaitEachGesture
+                        }
+
+                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        viewModel.playKeySound(KeyType.SPACE)
+                        isPressedDown = true
+                        val up = waitForUpOrCancellation()
+                        isPressedDown = false
+                        if (up != null) {
+                            viewModel.handleLauncherKeyTap(key)
+                        }
+                        return@awaitEachGesture
+                    }
+
                     view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                     viewModel.playKeySound(KeyType.SPACE)
                     isPressedDown = true
@@ -1769,21 +1880,46 @@ fun SpaceKeyView(key: KeyDefinition, isBottomRow: Boolean = false) {
             modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.Center
         ) {
-            if (isSvgOrPath(spaceLabel)) {
-                SvgPathIcon(
-                    raw = spaceLabel,
-                    tint = spaceTextColor,
-                    modifier = Modifier.size(if (isCompactKey) 17.dp else 20.dp)
-                )
-            } else {
-                Text(
-                    text = spaceLabel,
-                    color = spaceTextColor,
-                    fontSize = 12.sp,
-                    fontFamily = viewModel.fontFamily.value,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+            when (spaceLauncherState) {
+                LauncherKeyState.Disabled -> {}
+                is LauncherKeyState.SingleApp -> {
+                    val iconBitmap = spaceLauncherState.app.icon
+                    if (iconBitmap != null) {
+                        Image(
+                            bitmap = iconBitmap,
+                            contentDescription = spaceLauncherState.app.label,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .size(if (isCompactKey) 24.dp else 32.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                        )
+                    } else {
+                        Text(
+                            text = spaceLauncherState.app.label.take(1),
+                            color = spaceTextColor,
+                            fontSize = 12.sp,
+                            fontFamily = viewModel.fontFamily.value
+                        )
+                    }
+                }
+                else -> {
+                    if (isSvgOrPath(spaceLabel)) {
+                        SvgPathIcon(
+                            raw = spaceLabel,
+                            tint = spaceTextColor,
+                            modifier = Modifier.size(if (isCompactKey) 17.dp else 20.dp)
+                        )
+                    } else {
+                        Text(
+                            text = spaceLabel,
+                            color = spaceTextColor,
+                            fontSize = 12.sp,
+                            fontFamily = viewModel.fontFamily.value,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
             }
         }
     }

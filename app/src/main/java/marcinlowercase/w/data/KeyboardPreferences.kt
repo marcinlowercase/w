@@ -37,6 +37,7 @@ class KeyboardPreferences(private val context: Context) {
         val KEY_TYPED_APPS_JSON = stringPreferencesKey("typed_apps_json")
         val KEY_SETTINGS_SHORTCUT = stringPreferencesKey("settings_shortcut")
         val KEY_LANGUAGE_SWITCH_SHORTCUT = stringPreferencesKey("language_switch_shortcut")
+        val KEY_LAUNCHER_SHORTCUT = stringPreferencesKey("launcher_shortcut")
         val KEY_PORTRAIT_KEY_HEIGHT = intPreferencesKey("portrait_key_height_dp")
         val KEY_LANDSCAPE_KEY_HEIGHT = intPreferencesKey("landscape_key_height_dp")
         val KEY_ONBOARDING_COMPLETED = androidx.datastore.preferences.core.booleanPreferencesKey("onboarding_completed")
@@ -251,6 +252,16 @@ class KeyboardPreferences(private val context: Context) {
     suspend fun setLanguageSwitchShortcut(shortcut: String) {
         context.dataStore.edit { preferences ->
             preferences[KEY_LANGUAGE_SWITCH_SHORTCUT] = shortcut
+        }
+    }
+
+    val launcherShortcut: Flow<String> = context.dataStore.data.map { preferences ->
+        preferences[KEY_LAUNCHER_SHORTCUT] ?: "[ctrl][shift]a"
+    }
+
+    suspend fun setLauncherShortcut(shortcut: String) {
+        context.dataStore.edit { preferences ->
+            preferences[KEY_LAUNCHER_SHORTCUT] = shortcut
         }
     }
 

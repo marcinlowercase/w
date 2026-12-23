@@ -12,12 +12,15 @@ import marcinlowercase.w.model.DefaultLayout
 import marcinlowercase.w.model.KeyDefinition
 import marcinlowercase.w.model.KeyType
 import marcinlowercase.w.model.KeyboardThemeMode
+import marcinlowercase.w.model.LauncherApp
+import marcinlowercase.w.model.LauncherKeyState
 import marcinlowercase.w.model.MacroParser
 import marcinlowercase.w.model.MacroStep
 import marcinlowercase.w.model.PopupDirection
-import marcinlowercase.w.model.VietnameseMode
 import marcinlowercase.w.model.SecondaryBindings
 import marcinlowercase.w.model.ShiftState
+import marcinlowercase.w.model.VietnameseEngine
+import marcinlowercase.w.model.VietnameseMode
 
 class KeyboardViewModel : ViewModel() {
     val layoutConfig = mutableStateOf(DefaultLayout.create())
@@ -39,8 +42,13 @@ class KeyboardViewModel : ViewModel() {
     val roundCornerEnabled = mutableStateOf(false)
     val themeMode = mutableStateOf(KeyboardThemeMode.SYSTEM)
     val vietnameseMode = mutableStateOf(VietnameseMode.OFF)
-    val settingsShortcut = mutableStateOf("[ctrl][alt][shift],")
+  val settingsShortcut = mutableStateOf("[ctrl][alt][shift],")
     val languageSwitchShortcut = mutableStateOf("[ctrl][shift]q")
+    val launcherShortcut = mutableStateOf("[ctrl][shift]a")
+    val isLauncherMode = mutableStateOf(false)
+    val launcherPrefix = mutableStateOf("")
+    val launcherApps = mutableStateOf<List<LauncherApp>>(emptyList())
+    val launcherVariants = mutableStateOf<List<LauncherApp>>(emptyList())
     var audioManager: AudioManager? = null
     private var lastShiftPressTime = 0L
 
@@ -60,6 +68,7 @@ class KeyboardViewModel : ViewModel() {
     var onTextCommitHandler: ((String) -> Unit)? = null
     var onCursorGlideHandler: ((Int, Boolean) -> Boolean)? = null
     var onGlideEndHandler: (() -> Unit)? = null
+    var onLaunchAppHandler: ((LauncherApp) -> Unit)? = null
 
     fun onShiftPressed() {
         val now = System.currentTimeMillis()
@@ -160,13 +169,147 @@ class KeyboardViewModel : ViewModel() {
         }
     }
 
-    fun clearAllModifiers() {
+      fun clearAllModifiers() {
         ctrlArmed.value = false
         ctrlShiftArmed.value = false
         altArmed.value = false
         altShiftArmed.value = false
         shiftState.value = ShiftState.OFF
         activePopupKeyId.value = null
+    }
+
+    fun enterLauncherMode() {
+        isLauncherMode.value = true
+        launcherPrefix.value = ""
+        launcherVariants.value = emptyList()
+        activePopupKeyId.value = null
+    }
+
+    fun exitLauncherMode() {
+        isLauncherMode.value = false
+        launcherPrefix.value = ""
+        launcherVariants.value = emptyList()
+        activePopupKeyId.value = null
+    }
+
+    fun handleLauncherBackspace() {
+        if (launcherVariants.value.isNotEmpty()) {
+            launcherVariants.value = emptyList()
+        } else if (launcherPrefix.value.isNotEmpty()) {
+            launcherPrefix.value = launcherPrefix.value.dropLast(1)
+        }
+    }
+
+    private fun resolveLauncherCandidate(rawChar: String): String {
+        val prefix = launcherPrefix.value
+        val ch = rawChar.lowercase()
+        val mode = vietnameseMode.value
+        if (ch.length == 1 && mode != VietnameseMode.OFF && prefix.isNotEmpty()) {
+            val transformed = VietnameseEngine.transform(prefix, ch[0], mode)
+            if (transformed != null) {
+                return transformed.lowercase()
+            }
+        }
+        return prefix + ch
+    }
+
+    private fun variantIndexForKey(key: KeyDefinition): Int? {
+        if (key.type != KeyType.CHARACTER || key.primaryChar.length != 1) return null
+        return when (key.primaryChar[0]) {
+            '1' -> 0
+            '2' -> 1
+            '3' -> 2
+            '4' -> 3
+            '5' -> 4
+            '6' -> 5
+            '7' -> 6
+            '8' -> 7
+            '9' -> 8
+            '0' -> 9
+            else -> null
+        }
+    }
+
+    private fun classifyMatches(matches: List<LauncherApp>): LauncherKeyState {
+        if (matches.isEmpty()) return LauncherKeyState.Disabled
+        val firstLabel = matches[0].normalizedLabel
+        val allSameName = matches.all { it.normalizedLabel == firstLabel }
+        return if (allSameName) {
+            LauncherKeyState.SingleApp(app = matches[0], variants = matches)
+        } else {
+            LauncherKeyState.Continue
+        }
+    }
+
+    fun resolveCharacterLauncherState(key: KeyDefinition): LauncherKeyState {
+        val variants = launcherVariants.value
+        if (variants.isNotEmpty()) {
+            val idx = variantIndexForKey(key) ?: return LauncherKeyState.Disabled
+            val app = variants.getOrNull(idx) ?: return LauncherKeyState.Disabled
+            return LauncherKeyState.SingleApp(app = app, variants = listOf(app))
+        }
+
+        val resolved = resolveDisplayedChar(key)
+        if (resolved.isEmpty() || MacroParser.hasMacroSyntax(resolved)) {
+            return LauncherKeyState.Disabled
+        }
+
+        val candidate = resolveLauncherCandidate(resolved)
+        val matches = launcherApps.value.filter { it.normalizedLabel.startsWith(candidate) }
+        return classifyMatches(matches)
+    }
+
+    fun resolveSpaceLauncherState(): LauncherKeyState {
+        if (launcherVariants.value.isNotEmpty()) return LauncherKeyState.Disabled
+        val candidate = launcherPrefix.value + " "
+        val matches = launcherApps.value.filter { it.normalizedLabel.startsWith(candidate) }
+        return classifyMatches(matches)
+    }
+
+    fun resolveEnterLauncherState(): LauncherKeyState {
+        if (launcherVariants.value.isNotEmpty()) return LauncherKeyState.Disabled
+        val prefix = launcherPrefix.value
+        if (prefix.isEmpty()) return LauncherKeyState.Disabled
+        val exactMatches = launcherApps.value.filter { it.normalizedLabel == prefix }
+        return classifyMatches(exactMatches)
+    }
+
+    fun handleLauncherKeyTap(key: KeyDefinition): Boolean {
+        val state = when (key.type) {
+            KeyType.CHARACTER -> resolveCharacterLauncherState(key)
+            KeyType.SPACE -> resolveSpaceLauncherState()
+            KeyType.ENTER -> resolveEnterLauncherState()
+            else -> return false
+        }
+
+        when (state) {
+            LauncherKeyState.Disabled -> return false
+            is LauncherKeyState.SingleApp -> {
+                if (state.variants.size == 1) {
+                    val app = state.variants[0]
+                    exitLauncherMode()
+                    clearAllModifiers()
+                    onLaunchAppHandler?.invoke(app)
+                } else {
+                    launcherVariants.value = state.variants
+                }
+                return true
+            }
+            LauncherKeyState.Continue -> {
+                when (key.type) {
+                    KeyType.SPACE -> launcherPrefix.value = launcherPrefix.value + " "
+                    KeyType.CHARACTER -> {
+                        val resolved = resolveDisplayedChar(key)
+                        launcherPrefix.value = resolveLauncherCandidate(resolved)
+                        if (shiftState.value == ShiftState.SHIFTED) {
+                            shiftState.value = ShiftState.OFF
+                        }
+                    }
+                    else -> {}
+                }
+                return true
+            }
+        }
     }
 
     private fun executeMacro(command: String) {

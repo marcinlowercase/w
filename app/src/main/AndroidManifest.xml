@@ -5,6 +5,10 @@
     <queries>
         <package android:name="studio.oo1.browser" />
         <package android:name="marcinlowercase.a" />
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
     </queries>
 
     <application

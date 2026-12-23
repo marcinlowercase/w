@@ -188,9 +188,11 @@ fun SettingsScreen(
     val perAppThemesState = preferences.perAppThemes.collectAsState(initial = emptyMap())
     val settingsShortcutState = preferences.settingsShortcut.collectAsState(initial = "[ctrl][alt][shift],")
     val languageShortcutState = preferences.languageSwitchShortcut.collectAsState(initial = "[ctrl][shift]q")
+    val launcherShortcutState = preferences.launcherShortcut.collectAsState(initial = "[ctrl][shift]a")
     val onboardingCompletedState = preferences.onboardingCompleted.collectAsState(initial = null)
     var settingsShortcutInput by remember(settingsShortcutState.value) { mutableStateOf(settingsShortcutState.value) }
     var shortcutInput by remember(languageShortcutState.value) { mutableStateOf(languageShortcutState.value) }
+    var launcherShortcutInput by remember(launcherShortcutState.value) { mutableStateOf(launcherShortcutState.value) }
     var browserInstalled by remember { mutableStateOf(isBrowserInstalled(context)) }
     var isImeEnabled by remember { mutableStateOf(isKeyboardEnabled(context)) }
     var isImeActive by remember { mutableStateOf(isKeyboardActive(context)) }
@@ -477,6 +479,40 @@ fun SettingsScreen(
                         }
                     },
                     placeholder = { Text("[ctrl][shift]q") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                )
+            }
+        }
+
+        ElevatedCard(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp)
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "launcher mode shortcut",
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "keyboard shortcut to toggle app launcher mode (default: [ctrl][shift]a).",
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = launcherShortcutInput,
+                    onValueChange = { newVal ->
+                        launcherShortcutInput = newVal
+                        coroutineScope.launch {
+                            preferences.setLauncherShortcut(newVal.ifBlank { "[ctrl][shift]a" })
+                        }
+                    },
+                    placeholder = { Text("[ctrl][shift]a") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp)

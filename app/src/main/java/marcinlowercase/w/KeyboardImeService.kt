@@ -2,10 +2,15 @@ package marcinlowercase.w
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.database.ContentObserver
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.drawable.Drawable
 import android.inputmethodservice.InputMethodService
 import android.media.AudioManager
 import android.net.Uri
@@ -38,12 +43,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
@@ -53,6 +61,7 @@ import marcinlowercase.w.data.SystemFontStyle
 import marcinlowercase.w.model.KeyDefinition
 import marcinlowercase.w.model.KeyType
 import marcinlowercase.w.model.KeyboardLayoutConfig
+import marcinlowercase.w.model.LauncherApp
 import marcinlowercase.w.model.MacroParser
 import marcinlowercase.w.model.MacroStep
 import marcinlowercase.w.model.ShiftState
@@ -134,6 +143,72 @@ class KeyboardImeService : InputMethodService(), LifecycleOwner, ViewModelStoreO
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         }
         startActivity(intent)
+    }
+
+    private fun toggleLauncherMode() {
+        if (viewModel.isLauncherMode.value) {
+            viewModel.exitLauncherMode()
+        } else {
+            viewModel.enterLauncherMode()
+            refreshLauncherApps()
+        }
+    }
+
+    private fun refreshLauncherApps() {
+        serviceScope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                queryLaunchableApps()
+            }
+            viewModel.launcherApps.value = loaded
+        }
+    }
+
+    private fun queryLaunchableApps(): List<LauncherApp> {
+        val pm = packageManager
+        val intent = Intent(Intent.ACTION_MAIN).apply {
+            addCategory(Intent.CATEGORY_LAUNCHER)
+        }
+        val resolveInfos = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.queryIntentActivities(intent, PackageManager.ResolveInfoFlags.of(0))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.queryIntentActivities(intent, 0)
+        }
+        val iconSizePx = (48f * resources.displayMetrics.density).toInt().coerceIn(48, 144)
+        return resolveInfos.mapNotNull { info ->
+            val activityInfo = info.activityInfo ?: return@mapNotNull null
+            val label = info.loadLabel(pm).toString().trim()
+            if (label.isEmpty()) return@mapNotNull null
+            val iconBitmap = runCatching {
+                drawableToImageBitmap(info.loadIcon(pm), iconSizePx)
+            }.getOrNull()
+            LauncherApp(
+                packageName = activityInfo.packageName,
+                activityName = activityInfo.name,
+                label = label,
+                normalizedLabel = label.lowercase(),
+                icon = iconBitmap
+            )
+        }.sortedBy { it.normalizedLabel }
+    }
+
+    private fun drawableToImageBitmap(drawable: Drawable, sizePx: Int): ImageBitmap {
+        val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        drawable.setBounds(0, 0, canvas.width, canvas.height)
+        drawable.draw(canvas)
+        return bitmap.asImageBitmap()
+    }
+
+    private fun launchApp(app: LauncherApp) {
+        runCatching {
+            val intent = Intent(Intent.ACTION_MAIN).apply {
+                addCategory(Intent.CATEGORY_LAUNCHER)
+                component = ComponentName(app.packageName, app.activityName)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+            }
+            startActivity(intent)
+        }
     }
 
     private fun matchesShortcut(shortcutStr: String, key: KeyDefinition, metaState: Int): Boolean {
@@ -274,6 +349,11 @@ class KeyboardImeService : InputMethodService(), LifecycleOwner, ViewModelStoreO
             }
         }
         serviceScope.launch {
+            preferences.launcherShortcut.collect { shortcut ->
+                viewModel.launcherShortcut.value = shortcut
+            }
+        }
+        serviceScope.launch {
             combine(preferences.customFontPath, preferences.systemFontStyle) { path, style ->
                 loadFontFamilyFromPath(path, style)
             }.collect { resolvedFont ->
@@ -316,6 +396,16 @@ class KeyboardImeService : InputMethodService(), LifecycleOwner, ViewModelStoreO
     override fun onWindowShown() {
         super.onWindowShown()
         viewModel.clearAllModifiers()
+    }
+
+    override fun onWindowHidden() {
+        super.onWindowHidden()
+        viewModel.exitLauncherMode()
+    }
+
+    override fun onFinishInputView(finishingInput: Boolean) {
+        super.onFinishInputView(finishingInput)
+        viewModel.exitLauncherMode()
     }
 
     private fun updateBrowserDesign(orientation: Int = resources.configuration.orientation) {
@@ -508,6 +598,9 @@ class KeyboardImeService : InputMethodService(), LifecycleOwner, ViewModelStoreO
                 resetGlideSelection()
             }
         }
+        viewModel.onLaunchAppHandler = { app ->
+            launchApp(app)
+        }
 
         composeView.setContent {
             KeyboardView(viewModel = viewModel)
@@ -526,6 +619,16 @@ class KeyboardImeService : InputMethodService(), LifecycleOwner, ViewModelStoreO
 
     private fun handleKeyPress(key: KeyDefinition, metaState: Int = 0): Boolean {
         val ic = currentInputConnection ?: return false
+
+        if (viewModel.isLauncherMode.value && key.id == "esc") {
+            viewModel.exitLauncherMode()
+            return true
+        }
+
+        if (viewModel.isLauncherMode.value && key.type == KeyType.BACKSPACE) {
+            viewModel.handleLauncherBackspace()
+            return true
+        }
 
         if (key.type == KeyType.BACKSPACE) {
             val isShiftOn = (metaState and KeyEvent.META_SHIFT_ON) != 0
@@ -588,6 +691,11 @@ class KeyboardImeService : InputMethodService(), LifecycleOwner, ViewModelStoreO
 
         if (matchesShortcut(viewModel.languageSwitchShortcut.value, key, metaState)) {
             cycleNextLanguage()
+            return true
+        }
+
+        if (matchesShortcut(viewModel.launcherShortcut.value, key, metaState)) {
+            toggleLauncherMode()
             return true
         }
 
