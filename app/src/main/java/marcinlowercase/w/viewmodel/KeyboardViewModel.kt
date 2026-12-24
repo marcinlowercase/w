@@ -203,14 +203,19 @@ class KeyboardViewModel : ViewModel() {
     private fun resolveLauncherCandidate(rawChar: String): String {
         val prefix = launcherPrefix.value
         val ch = rawChar.lowercase()
+        val literal = prefix + ch
         val mode = vietnameseMode.value
         if (ch.length == 1 && mode != VietnameseMode.OFF && prefix.isNotEmpty()) {
-            val transformed = VietnameseEngine.transform(prefix, ch[0], mode)
-            if (transformed != null) {
-                return transformed.lowercase()
+            val apps = launcherApps.value
+            if (apps.any { it.normalizedLabel.startsWith(literal) }) {
+                return literal
+            }
+            val transformed = VietnameseEngine.transform(prefix, ch[0], mode)?.lowercase()
+            if (transformed != null && apps.any { it.normalizedLabel.startsWith(transformed) }) {
+                return transformed
             }
         }
-        return prefix + ch
+        return literal
     }
 
     private fun variantIndexForKey(key: KeyDefinition): Int? {
